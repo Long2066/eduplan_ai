@@ -37,7 +37,101 @@ import {
   extractTargetVowels,
   extractAppliedWords,
 } from "@/lib/vietnamese-stroke-engine";
-import type { LessonActivity, VietnameseLessonClassification } from "@/types/lesson";
+import type { LessonActivity, LessonActivityTimeBreakdown, VietnameseLessonClassification } from "@/types/lesson";
+
+export function ensureConsistentTimeBreakdown(activity: LessonActivity): LessonActivityTimeBreakdown {
+  const duration = Math.max(1, Math.round(Number(activity.durationMinutes) || 5));
+  const text = [
+    activity.phase,
+    activity.title,
+    activity.objective,
+    ...(activity.teacherActions || []),
+    ...(activity.studentActions || []),
+    ...(activity.learningProducts || []),
+  ].join(" ");
+
+  const requiredKeys: Array<keyof LessonActivityTimeBreakdown> = [];
+  if (/phát (phiếu|thẻ|đồ dùng)|thu (phiếu|bài|sản phẩm)|chia (phiếu|đồ dùng)/i.test(text)) requiredKeys.push("distributionMinutes");
+  if (/suy nghĩ|đọc thầm|chuẩn bị ý/i.test(text)) requiredKeys.push("thinkingMinutes");
+  if (/làm bài|viết|điền|ghi|hoàn thành phiếu|thực hành/i.test(text)) requiredKeys.push("workingMinutes");
+  if (/trình bày|báo cáo|chia sẻ trước lớp/i.test(text)) requiredKeys.push("presentationMinutes");
+  if (/nhận xét|góp ý|chữa bài|sửa bài|phản hồi/i.test(text)) requiredKeys.push("feedbackMinutes");
+  if (/giáo viên chốt|gv chốt|kết luận|khái quát/i.test(text)) requiredKeys.push("consolidationMinutes");
+  if (/chuyển (hoạt động|sang)|ổn định|thu dọn/i.test(text)) requiredKeys.push("transitionMinutes");
+
+  const isGroup = activity.organization === "group" || /thảo luận nhóm|làm việc nhóm|trao đổi trong nhóm/i.test(text);
+  if (isGroup) {
+    if (!requiredKeys.includes("workingMinutes")) requiredKeys.push("workingMinutes");
+    if (!requiredKeys.includes("presentationMinutes")) requiredKeys.push("presentationMinutes");
+  }
+  if (!requiredKeys.length) {
+    requiredKeys.push("workingMinutes");
+  }
+
+  // Check if existing breakdown already satisfies exact sum and required operational keys
+  const existing = activity.timeBreakdown;
+  if (existing && typeof existing === "object") {
+    const entries = Object.entries(existing).filter(
+      ([, v]) => typeof v === "number" && Number.isFinite(v) && v >= 0,
+    ) as Array<[keyof LessonActivityTimeBreakdown, number]>;
+    const sum = entries.reduce((acc, [, v]) => acc + v, 0);
+    const hasAllRequired = requiredKeys.every((k) => {
+      if (k === "transitionMinutes") {
+        return Number(existing.transitionMinutes || 0) > 0 || Number(existing.flexibleMinutes || 0) > 0;
+      }
+      return Number(existing[k] || 0) > 0;
+    });
+    const groupOk = !isGroup || duration < 6 || (
+      Number(existing.workingMinutes || 0) + Number(existing.thinkingMinutes || 0) >= 3
+      && Number(existing.presentationMinutes || 0) >= 1
+    );
+    if (entries.length > 0 && Math.abs(sum - duration) < 1e-6 && hasAllRequired && groupOk) {
+      return Object.fromEntries(entries) as LessonActivityTimeBreakdown;
+    }
+  }
+
+  // Allocate in half-minute units (units = duration * 2) to avoid floating-point errors even when many operations appear in a short phase
+  const totalHalfUnits = duration * 2;
+  const minHalfPerKey = requiredKeys.length <= duration ? 2 : 1;
+  const alloc = new Map<keyof LessonActivityTimeBreakdown, number>();
+  let remaining = totalHalfUnits;
+
+  for (const key of requiredKeys) {
+    const take = Math.min(minHalfPerKey, remaining);
+    if (take > 0) {
+      alloc.set(key, take);
+      remaining -= take;
+    }
+  }
+
+  // Ensure group discussion working+thinking >= 3 min (6 half-units) when duration >= 6
+  if (isGroup && duration >= 6) {
+    const currentWork = (alloc.get("workingMinutes") || 0) + (alloc.get("thinkingMinutes") || 0);
+    const needed = Math.max(0, 6 - currentWork);
+    const add = Math.min(needed, remaining);
+    if (add > 0) {
+      alloc.set("workingMinutes", (alloc.get("workingMinutes") || 0) + add);
+      remaining -= add;
+    }
+  }
+
+  // Assign leftover minutes to the primary activity bucket (workingMinutes > presentationMinutes > first key)
+  if (remaining > 0) {
+    const primaryKey: keyof LessonActivityTimeBreakdown = alloc.has("workingMinutes")
+      ? "workingMinutes"
+      : requiredKeys[0] || "workingMinutes";
+    alloc.set(primaryKey, (alloc.get(primaryKey) || 0) + remaining);
+    remaining = 0;
+  }
+
+  const result: LessonActivityTimeBreakdown = {};
+  for (const [k, halfUnits] of alloc.entries()) {
+    if (halfUnits > 0) {
+      result[k] = halfUnits / 2;
+    }
+  }
+  return result;
+}
 
 function buildMatchedStudentFallback(teacherStep: string): string {
   const t = teacherStep.trim();
@@ -67,6 +161,127 @@ function isWeakStudentResponseForTeacher(teacherStep: string, studentStep: strin
   return (teacherRequiresResponse && (!studentHasMatchingAction || studentOnlyPassive)) || (teacherOnlyCloses && studentUsesGenericFallback);
 }
 
+const GENERIC_STUDENT_FALLBACK_LINES = new Set([
+  "- HS lắng nghe nhận xét của GV, ghi nhớ kiến thức trọng tâm và tự đối chiếu, kiểm tra lại bài làm.",
+  "+ HS suy nghĩ, vận dụng dữ kiện bài học để nêu câu trả lời và giải thích cách làm trước lớp.",
+  "- HS quan sát hình ảnh/ngữ liệu, xác định các dữ kiện chính và nêu nhận xét theo yêu cầu của GV.",
+  "- HS nhận nhiệm vụ, thảo luận trao đổi cùng bạn và hoàn thành bài làm trên phiếu/bảng con.",
+  "- HS quan sát hướng dẫn của GV, thực hiện yêu cầu học tập và ghi kết quả/trình bày sản phẩm.",
+]);
+
+function isGenericStudentFallbackEntry(entry: string): boolean {
+  const lines = entry.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 && lines.every((l) => GENERIC_STUDENT_FALLBACK_LINES.has(l));
+}
+
+function isStudentActionLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (/^(?:[-+•*]\s*)?(?:GV|Giáo\s+viên)\b/i.test(trimmed)) return false;
+  return /^(?:[-+•*]\s*)?(?:HS|Học\s+sinh|Các\s+em|Một\s+(?:số\s+)?(?:HS|em|cặp|nhóm)|Đại\s+diện\s+(?:HS|cặp|nhóm)|Cả\s+lớp)\b/i.test(trimmed);
+}
+
+function isTeacherActionLine(line: string): boolean {
+  return /^(?:[-+•*]\s*)?(?:GV|Giáo\s+viên)\b/i.test(line.trim());
+}
+
+function splitMultiLineActionIntoBlocks(entries: string[]): string[] {
+  const blocks: string[] = [];
+  for (const entry of entries) {
+    const lines = entry.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    let current: string[] = [];
+    for (const line of lines) {
+      if (/^-\s*/.test(line) && current.length > 0) {
+        blocks.push(current.join("\n"));
+        current = [line];
+      } else {
+        current.push(line);
+      }
+    }
+    if (current.length > 0) blocks.push(current.join("\n"));
+  }
+  return blocks;
+}
+
+function distributeBlocksToMatchCount(blocks: string[], targetCount: number, weights: number[]): string[] {
+  if (targetCount <= 0 || blocks.length <= targetCount) return blocks;
+  const totalWeight = weights.reduce((a, b) => a + Math.max(1, b), 0) || targetCount;
+  const result: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < targetCount; i++) {
+    const remainingSlots = targetCount - i;
+    const remainingBlocks = blocks.length - cursor;
+    if (remainingSlots === 1) {
+      result.push(blocks.slice(cursor).join("\n"));
+      break;
+    }
+    const idealTake = Math.round((Math.max(1, weights[i] || 1) / totalWeight) * blocks.length);
+    const take = Math.max(1, Math.min(remainingBlocks - (remainingSlots - 1), idealTake));
+    result.push(blocks.slice(cursor, cursor + take).join("\n"));
+    cursor += take;
+  }
+  return result;
+}
+
+function rescueMisplacedTeacherStudentActions(
+  tActions: string[],
+  sActions: string[],
+): { tActions: string[]; sActions: string[] } {
+  const pureTeacher: string[] = [];
+  const misplacedStudent: string[] = [];
+
+  for (const entry of tActions) {
+    const lines = entry.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (lines.length === 0) continue;
+    if (isStudentActionLine(lines[0]!)) {
+      misplacedStudent.push(entry);
+      continue;
+    }
+    // Also detect trailing "- HS ..." block stuck inside a teacher entry
+    const firstTrailingStudentIdx = lines.findIndex(
+      (line, idx) => idx > 0 && isStudentActionLine(line) && lines.slice(idx).every((rest) => isStudentActionLine(rest) || /^\+\s*/.test(rest)),
+    );
+    if (firstTrailingStudentIdx > 0) {
+      pureTeacher.push(lines.slice(0, firstTrailingStudentIdx).join("\n"));
+      misplacedStudent.push(lines.slice(firstTrailingStudentIdx).join("\n"));
+    } else {
+      pureTeacher.push(entry);
+    }
+  }
+
+  let nextT = tActions;
+  let nextS = sActions;
+
+  if (misplacedStudent.length > 0 && pureTeacher.length > 0) {
+    nextT = pureTeacher;
+    const studentWasEmptyOrFallback =
+      sActions.length === 0 || sActions.every((entry) => isGenericStudentFallbackEntry(entry));
+    if (studentWasEmptyOrFallback) {
+      if (misplacedStudent.length < pureTeacher.length) {
+        const atomicBlocks = splitMultiLineActionIntoBlocks(misplacedStudent);
+        if (atomicBlocks.length >= pureTeacher.length) {
+          const weights = pureTeacher.map((entry) => entry.split(/\r?\n/).filter(Boolean).length);
+          nextS = distributeBlocksToMatchCount(atomicBlocks, pureTeacher.length, weights);
+        } else {
+          nextS = atomicBlocks;
+        }
+      } else {
+        nextS = misplacedStudent;
+      }
+    } else {
+      nextS = [...sActions, ...misplacedStudent];
+    }
+  } else if (tActions.length === 0 && sActions.length > 0) {
+    const misplacedTeacher = sActions.filter((entry) => isTeacherActionLine(entry));
+    const remainingStudent = sActions.filter((entry) => !isTeacherActionLine(entry));
+    if (misplacedTeacher.length > 0 && remainingStudent.length > 0) {
+      nextT = misplacedTeacher;
+      nextS = remainingStudent;
+    }
+  }
+
+  return { tActions: nextT, sActions: nextS };
+}
+
 export function balanceAndNormalizePhaseActivity<T extends LessonActivity>(
   activity: T,
   phase: StagedPhaseName,
@@ -82,6 +297,8 @@ export function balanceAndNormalizePhaseActivity<T extends LessonActivity>(
   let sActions = (Array.isArray(normalizedActivity.studentActions) ? normalizedActivity.studentActions : [])
     .map((s) => String(s || "").trim())
     .filter(Boolean);
+
+  ({ tActions, sActions } = rescueMisplacedTeacherStudentActions(tActions, sActions));
 
   if (tActions.length === 0) {
     tActions = [`- GV dẫn dắt, nêu yêu cầu và hướng dẫn HS thực hiện hoạt động ${normalizedActivity.title || normalizedActivity.phase}.`];
@@ -125,10 +342,16 @@ export function balanceAndNormalizePhaseActivity<T extends LessonActivity>(
     return s;
   });
 
-  // Cap action pairs to duration budget so `hasTooManyActionPairs` never triggers
+  // Cap action pairs to duration budget so neither `hasTooManyActionPairs` nor `LQ-TIME-07` (`actionStepCount >= 4 && duration < actionStepCount * 2`) triggers
   const phaseIndex = Math.max(0, STAGED_PHASES.indexOf(phase));
-  const maxPairs = maxActionPairsForDuration(normalizedActivity, phaseIndex);
-  while (tActions.length > maxPairs && tActions.length >= 2) {
+  const durationMins = Math.max(1, Number(normalizedActivity.durationMinutes) || (phase === "explore" ? 13 : phase === "practice" ? 12 : 5));
+  const isGrade1HandwritingRich = subjectKind === "vietnamese"
+    && /đường kẻ|đk\s*\d|ô li/i.test(tActions.join(" "))
+    && durationMins >= 12;
+  const timeSafeMaxPairs = isGrade1HandwritingRich
+    ? maxActionPairsForDuration(normalizedActivity, phaseIndex)
+    : Math.min(maxActionPairsForDuration(normalizedActivity, phaseIndex), Math.max(3, Math.floor(durationMins / 2)));
+  while (tActions.length > timeSafeMaxPairs && tActions.length >= 2) {
     let mergeIdx = tActions.length - 2;
     let minCombinedLen = Infinity;
     for (let i = 0; i < tActions.length - 1; i++) {
@@ -138,12 +361,13 @@ export function balanceAndNormalizePhaseActivity<T extends LessonActivity>(
         mergeIdx = i;
       }
     }
-    tActions.splice(mergeIdx, 2, `${tActions[mergeIdx]} ${tActions[mergeIdx + 1]}`);
-    sActions.splice(mergeIdx, 2, `${sActions[mergeIdx]} ${sActions[mergeIdx + 1]}`);
+    tActions.splice(mergeIdx, 2, `${tActions[mergeIdx]}\n${tActions[mergeIdx + 1]}`);
+    sActions.splice(mergeIdx, 2, `${sActions[mergeIdx]}\n${sActions[mergeIdx + 1]}`);
   }
 
   normalizedActivity.teacherActions = tActions;
   normalizedActivity.studentActions = sActions;
+  normalizedActivity.timeBreakdown = ensureConsistentTimeBreakdown(normalizedActivity);
 
   if (!normalizedActivity.objective || !normalizedActivity.objective.trim()) {
     normalizedActivity.objective = `Thực hiện được yêu cầu trọng tâm của hoạt động ${normalizedActivity.title || normalizedActivity.phase}.`;
@@ -163,18 +387,54 @@ export function balanceAndNormalizePhaseActivity<T extends LessonActivity>(
     ];
   }
 
+  if (durationMins < 5 && Array.isArray(normalizedActivity.learningProducts) && normalizedActivity.learningProducts.length > 2) {
+    normalizedActivity.learningProducts = normalizedActivity.learningProducts.slice(0, 2);
+  }
+
+  if (subjectKind === "vietnamese") {
+    const cleanProds = (normalizedActivity.learningProducts || []).map((p) => String(p || "").trim()).filter(Boolean);
+    if (cleanProds.length > 1) {
+      const mainProd = cleanProds[0]!;
+      const digitalProd = cleanProds.slice(1).find((p) => /công cụ số|học liệu số|sản phẩm số|ghi âm|tra cứu số|slide tương tác|ứng dụng/i.test(p));
+      normalizedActivity.learningProducts = digitalProd ? [mainProd, digitalProd] : [mainProd];
+    }
+    const cleanCriteria = (normalizedActivity.successCriteria || [])
+      .flatMap((c) => String(c || "").split(/[;\n•]+/))
+      .map((c) => c.trim())
+      .filter(Boolean);
+    if (cleanCriteria.length > 2) {
+      normalizedActivity.successCriteria = cleanCriteria.slice(0, 2);
+    }
+    // Vietnamese pedagogy rules (TV-DIFF-01 / TV-QUALITY-34) allow differentiation ONLY on 1-2 core phases (Khám phá / Luyện tập), never on Khởi động / Vận dụng
+    if (phase === "warmup" || phase === "apply") {
+      normalizedActivity.supportForStudentsNeedingHelp = [];
+      normalizedActivity.extensionForEarlyFinishers = [];
+    }
+  }
+
+  if (phase === "explore" || phase === "practice") {
+    if (!Array.isArray(normalizedActivity.supportForStudentsNeedingHelp) || normalizedActivity.supportForStudentsNeedingHelp.length === 0) {
+      normalizedActivity.supportForStudentsNeedingHelp = [
+        subjectKind === "math"
+          ? "Hỗ trợ HS cần hỗ trợ bằng câu hỏi gợi mở từng bước và sơ đồ/thẻ số trực quan để xác định đúng dữ kiện, phép tính."
+          : subjectKind === "natural-social"
+            ? "Gợi mở HS cần hỗ trợ quan sát lần lượt từng chi tiết trên tranh, dùng thẻ gợi ý hoặc câu hỏi ngắn để nêu nhận xét."
+            : "Hỗ trợ HS cần hỗ trợ bằng câu hỏi gợi mở ngắn, đọc/làm mẫu từng phần và ghép cặp hỗ trợ cùng bạn.",
+      ];
+    }
+    if (!Array.isArray(normalizedActivity.extensionForEarlyFinishers) || normalizedActivity.extensionForEarlyFinishers.length === 0) {
+      normalizedActivity.extensionForEarlyFinishers = [
+        subjectKind === "math"
+          ? "Mở rộng cho HS hoàn thành sớm: nêu thêm cách tính thuận tiện khác hoặc tự đặt một phép tính/bài toán tương tự để đố bạn."
+          : subjectKind === "natural-social"
+            ? "Mở rộng cho HS hoàn thành sớm: nêu thêm một tình huống thực tế tương tự ở gia đình/trường học và đề xuất cách ứng xử an toàn."
+            : "Mở rộng cho HS hoàn thành sớm: chia sẻ thêm một ví dụ hoặc câu văn gắn với trải nghiệm thực tế của bản thân.",
+      ];
+    }
+  }
+
   if (subjectKind === "math") {
     if (phase === "explore" || phase === "practice") {
-      if (!Array.isArray(normalizedActivity.supportForStudentsNeedingHelp) || normalizedActivity.supportForStudentsNeedingHelp.length === 0) {
-        normalizedActivity.supportForStudentsNeedingHelp = [
-          "Hỗ trợ HS cần hỗ trợ bằng câu hỏi gợi mở từng bước và sơ đồ/thẻ số trực quan để xác định đúng dữ kiện, phép tính.",
-        ];
-      }
-      if (!Array.isArray(normalizedActivity.extensionForEarlyFinishers) || normalizedActivity.extensionForEarlyFinishers.length === 0) {
-        normalizedActivity.extensionForEarlyFinishers = [
-          "Mở rộng cho HS hoàn thành sớm: nêu thêm cách tính thuận tiện khác hoặc tự đặt một phép tính/bài toán tương tự để đố bạn.",
-        ];
-      }
       if (!Array.isArray(normalizedActivity.commonErrors) || normalizedActivity.commonErrors.filter((e) => String(e || "").trim()).length === 0) {
         normalizedActivity.commonErrors = [
           "HS dễ nhầm lẫn thứ tự thực hiện phép tính, đặt tính lệch hàng hoặc quên ghi đơn vị trong lời giải.",
@@ -207,7 +467,7 @@ export function balanceAndNormalizePhaseActivity<T extends LessonActivity>(
 export async function generateStagedPhase(
   options: GenerateStagedPhaseOptions,
 ): Promise<StagedPhaseArtifact> {
-  const { input, sourceFacts, outcomes, materials, periodBlueprint, phase, previousPhase, strategy } = options;
+  const { input, sourceFacts, outcomes, lessonMap, materials, periodBlueprint, phase, previousPhase, strategy } = options;
   const identity = sourceFacts.identity;
   const periodNumber = periodBlueprint.periodNumber;
   const activityId = stagedActivityId(periodNumber, phase);
@@ -333,26 +593,80 @@ ${vtWorkflow.stepsSummary.map((s) => `  * ${s}`).join("\n")}` : "";
     (phaseBp.objectiveIds || []).includes(o.id),
   );
   const hasDigitalObjectiveAllocated = allocatedObjectives.some((o) => o.category === "digitalCompetencies");
+  const hasStudentDevices = Array.isArray(input.facilities)
+    && input.facilities.some((f) => /máy tính bảng|tablet|máy tính học sinh|phòng tin|thiết bị học sinh|điện thoại/i.test(f));
   if (input.enableDigitalCompetency && (hasDigitalObjectiveAllocated || phase === "apply")) {
     const digitalStmt = outcomes.outcomes.digitalCompetencies?.[0] || "";
-    subjectGuidance = `${subjectGuidance}\n${digitalCompetencyInstruction(input)}\nBẮT BUỘC TRONG PHA NÀY: Vì bài học bật Tích hợp Năng lực số (${digitalStmt || "TT 02/2025/TT-BGDĐT"}), pha này PHẢI có ít nhất 1 cặp bước tương tác rõ ràng trong teacherActions/studentActions: GV giao nhiệm vụ sử dụng công cụ/học liệu số và HS trực tiếp thao tác (chạm/chọn/ghi âm/tra cứu/kiểm tra kết quả trên công cụ số), kèm sản phẩm số cụ thể trong learningProducts.`;
+    const facilityRealismRule = hasStudentDevices
+      ? "Thiết kế thao tác số vừa sức trên thiết bị học sinh trong phạm vi thời lượng pha."
+      : `Lớp chỉ có ${Array.isArray(input.facilities) ? input.facilities.join(", ") : "máy tính GV và máy chiếu/TV"}, KHÔNG có thiết bị cá nhân cho mọi HS: tổ chức thật thực tế và khả thi (1–2 cặp/đại diện HS lên thao tác nhanh 1–2 phút trên máy tính GV/slide tương tác trình chiếu để cả lớp cùng quan sát, đối chiếu trên bảng con/thẻ tín hiệu; TUYỆT ĐỐI KHÔNG bắt cả lớp 15 cặp lần lượt lên 1 máy tính hay chụp ảnh màn hình lưu tệp trong vài phút).`;
+    subjectGuidance = `${subjectGuidance}\n${digitalCompetencyInstruction(input)}\nBẮT BUỘC TRONG PHA NÀY: Vì bài học bật Tích hợp Năng lực số (${digitalStmt || "TT 02/2025/TT-BGDĐT"}), pha này PHẢI có ít nhất 1 cặp bước tương tác rõ ràng trong teacherActions/studentActions: GV giao nhiệm vụ sử dụng công cụ/học liệu số và HS trực tiếp thao tác (chạm/chọn/ghi âm/tra cứu/kiểm tra kết quả trên công cụ số), kèm sản phẩm số cụ thể trong learningProducts.\n- KHẢ THI LỚP HỌC: ${facilityRealismRule}`;
   }
+
+  // Strict 3-bucket source scoping: THIS phase mandatory (100%), SAME period other phases (reference only), OTHER periods (strictly forbidden)
+  const allEvidence = sourceFacts.facts.sourceEvidence || [];
+  const periodMap = lessonMap?.lessonMap?.periods?.find((p) => p.periodNumber === periodNumber);
+  const periodSourceIds = new Set<string>([
+    ...(periodMap?.sourceIds || []),
+    ...(periodBlueprint.periodBlueprint.phases || []).flatMap((ph) => [...(ph.sourceIds || []), ...(ph.sourceUnitIds || [])]),
+  ]);
+  const phaseAssignedSourceIds = new Set<string>([
+    ...(phaseBp.sourceIds || []),
+    ...(phaseBp.sourceUnitIds || []),
+  ]);
+  const phaseMandatorySources = allEvidence
+    .filter((s) => phaseAssignedSourceIds.has(s.id))
+    .map((s) => ({ id: s.id, kind: s.kind, label: s.label, text: s.text, page: s.page }));
+  const samePeriodOtherSources = allEvidence
+    .filter((s) => periodSourceIds.has(s.id) && !phaseAssignedSourceIds.has(s.id))
+    .map((s) => ({ id: s.id, label: s.label, page: s.page }));
+  const otherPeriodForbiddenSources = allEvidence
+    .filter((s) => !periodSourceIds.has(s.id))
+    .map((s) => {
+      const ownerPeriod = lessonMap?.lessonMap?.periods?.find((p) => (p.sourceIds || []).includes(s.id))?.periodNumber;
+      return { id: s.id, label: s.label, periodNumber: ownerPeriod || null };
+    });
+
+  const durationMins = Math.max(1, Number(phaseBp.durationMinutes) || 5);
+  const stepBudgetInstruction = durationMins <= 5
+    ? "Đúng 2–3 cặp bước (teacherActions.length === studentActions.length, tối đa 3 cặp để vừa khít thời lượng 4–5 phút, mỗi cặp đủ lệnh/câu hỏi GV + trả lời cụ thể HS + chốt chuyển ý)."
+    : durationMins <= 10
+      ? "Từ 3–5 cặp bước (teacherActions.length === studentActions.length, khớp 1:1 từng bước)."
+      : "Từ 4–6 cặp bước (teacherActions.length === studentActions.length, khớp 1:1 từng bước; riêng Tập viết lớp 1 giữ đủ các đơn vị tương tác theo quy định).";
+
+  const phaseRoleGuard = phase === "warmup"
+    ? `- RÀNG BUỘC VAI TRÒ KHỞI ĐỘNG: Chỉ tạo hứng thú, ôn kiến thức nền hoặc kết nối trải nghiệm gần gũi. TUYỆT ĐỐI KHÔNG chốt trước quy tắc/công thức/đáp án của pha Khám phá và KHÔNG giải trước bài toán/bài tập chính của SGK.`
+    : phase === "apply"
+      ? `- RÀNG BUỘC VAI TRÒ VẬN DỤNG: Chỉ vận dụng chính kiến thức vừa học ở Tiết ${periodNumber} (và các dữ kiện SGK phân bổ cho pha này nếu có). TUYỆT ĐỐI KHÔNG lấy nội dung chính của tiết sau để dạy trước và KHÔNG lặp lại nguyên bài đã làm ở Luyện tập.`
+      : `- RÀNG BUỘC BAO PHỦ 100% SGK: BẮT BUỘC triển khai ĐẦY ĐỦ, CỤ THỂ từng ý nhỏ (a, b, c...), từng phép tính, từng cột ? trong bảng (ghi rõ cột Mẫu đã cho khác với các cột ? cần tìm), từng Hình đánh số (Hình 1..N), từng câu hỏi đọc hiểu/trắc nghiệm có trong DỮ KIỆN SGK BẮT BUỘC CỦA PHA NÀY. TUYỆT ĐỐI CẤM bỏ sót ý hoặc viết "các ý/hình còn lại làm tương tự".`;
+
+  const mathVerificationGuard = sourceFacts.subjectKind === "math"
+    ? `\n- KIỂM CHỨNG TOÁN HỌC BẮT BUỘC TRƯỚC KHI TRẢ JSON:\n  + Tự tính lại mọi phép tính cộng/trừ/nhân/chia và điền bảng; nếu có câu trắc nghiệm A, B, C, D, BẮT BUỘC chép ĐẦY ĐỦ câu hỏi cùng các phương án (ví dụ: A. 51; B. 11; C. 61) vào teacherActions, đối chiếu CHÍNH XÁC chữ cái với giá trị đứng cạnh chữ cái đó và viết câu trả lời gọn, dứt khoát đúng 1 đáp án (ví dụ: "chọn C. 61 vì \\\\(25 + 36 = 61\\\\)").\n  + Mọi công thức toán phải escape đúng trong JSON là "\\\\( ... \\\\)" (KHÔNG bọc số đơn lẻ kiểu "(14) quả táo" và KHÔNG để rớt dấu gạch chéo thành "(5,\\\\mathrm{viên})" hay "(? = \\\\(64 - 24 = 40))").`
+    : "";
+  const isVietnameseHandwriting = sourceFacts.subjectKind === "vietnamese"
+    && (periodBlueprint.periodBlueprint.lessonType === "handwriting" || /tập viết|viết chữ hoa|ôn chữ hoa|chữ viết hoa/i.test(periodBlueprint.periodBlueprint.focus || ""));
+  const vietnameseLoadGuard = sourceFacts.subjectKind === "vietnamese"
+    ? `\n- QUY ĐỊNH SẢN PHẨM, PHÂN HÓA & TIÊU CHÍ TIẾNG VIỆT: learningProducts gồm 1 sản phẩm chính cụ thể${input.enableDigitalCompetency && (hasDigitalObjectiveAllocated || phase === "apply") ? " (có thể kèm 1 sản phẩm số nếu pha có thao tác số)" : ""}, successCriteria gồm 1–2 tiêu chí ngắn quan sát được. Mọi định nghĩa từ ngữ, câu thơ, tên riêng, câu ca dao phải chép ĐÚNG NGUYÊN VĂN theo DỮ KIỆN SGK đã khóa. Chỉ điền supportForStudentsNeedingHelp và extensionForEarlyFinishers ở pha Khám phá và Luyện tập; để [] ở pha Khởi động và Vận dụng.${phase === "apply" ? " Nếu gợi ý nhiệm vụ về nhà/hỏi người thân/mở rộng ngoài giờ, BẮT BUỘC gắn nhãn “(Thực hiện khi còn thời gian)” hoặc “(Hoạt động mở rộng của giáo viên)”." : ""}${isVietnameseHandwriting && (phase === "explore" || phase === "practice") ? " RIÊNG TIẾT TẬP VIẾT: BẮT BUỘC có bước GV viết mẫu trực tiếp trên bảng lớp (nêu rõ điểm đặt bút, hướng đưa bút, điểm dừng bút và cách nối nét) trước khi HS luyện viết bảng con/vở." : ""}`
+    : "";
 
   const feedbackInstruction = options.feedback
     ? `\nPHẢN HỒI CẦN SỬA ĐỔI TỪ LẦN TRƯỚC:\n${options.feedback}\nBẮT BUỘC: Sửa triệt để các vấn đề trên; đảm bảo hoạt động triển khai đầy đủ các mục tiêu phân bổ. Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.`
     : "";
 
   const prompt = `Soạn CHI TIẾT ĐƠN VỊ PHA: ${phaseLabel.toUpperCase()} (ID: "${activityId}").
-Bài: "${identity.lessonTitle}" - Tiết ${periodNumber}/${identity.periods} - Thời lượng pha: ~${phaseBp.durationMinutes} phút.
+Bài: "${identity.lessonTitle}" - Tiết ${periodNumber}/${identity.periods} (Trọng tâm tiết: ${periodBlueprint.periodBlueprint.focus}) - Thời lượng pha: ${durationMins} phút.
 Môn: ${input.subject} - Lớp: ${input.grade}.
 
 NGỮ CẢNH BÀN GIAO TỪ PHA TRƯỚC:
 ${JSON.stringify(phaseInput)}
 
 DỮ LIỆU ĐÃ KHÓA BẮT BUỘC TUÂN THỦ:
-- YCCĐ phân bổ bắt buộc triển khai: ${JSON.stringify(outcomes.outcomes.objectiveMetadata.filter((o) => (phaseBp.objectiveIds || []).includes(o.id)).map((o) => ({ id: o.id, statement: o.statement, category: o.category })))}
+- YCCĐ phân bổ bắt buộc triển khai: ${JSON.stringify(allocatedObjectives.map((o) => ({ id: o.id, statement: o.statement, category: o.category })))}
 - Đồ dùng có sẵn (Mục II): ${JSON.stringify(materials.items.map((m) => ({ id: m.id, label: m.label })))}
-- Dữ kiện SGK/Nguồn: ${JSON.stringify(sourceFacts.facts.sourceEvidence.map((s) => ({ id: s.id, label: s.label, text: s.text })))}
+- DỮ KIỆN SGK BẮT BUỘC PHẢI TRIỂN KHAI 100% TRONG PHA NÀY:
+${JSON.stringify(phaseMandatorySources.length ? phaseMandatorySources : allEvidence.filter((s) => periodSourceIds.has(s.id)).map((s) => ({ id: s.id, kind: s.kind, label: s.label, text: s.text, page: s.page })))}
+${samePeriodOtherSources.length ? `- Dữ kiện cùng Tiết ${periodNumber} đã/sẽ triển khai ở pha khác (chỉ nối mạch, KHÔNG làm trùng hoặc làm thay): ${JSON.stringify(samePeriodOtherSources)}` : ""}
+${otherPeriodForbiddenSources.length ? `- DỮ KIỆN THUỘC TIẾT KHÁC — TUYỆT ĐỐI CẤM DẠY TRƯỚC HOẶC LẶP LẠI Ở PHA NÀY: ${JSON.stringify(otherPeriodForbiddenSources)}` : ""}
 
 QUY TẮC SƯ PHẠM:
 ${subjectGuidance}
@@ -360,13 +674,17 @@ ${learningContextGuidance(input)}
 
 YÊU CẦU ĐẦU RA:
 1. Chỉ trả về duy nhất hoạt động này, đầy đủ các bước thực tế (teacherActions, studentActions) dùng dạy thật trên lớp.
-2. BẮT BUỘC: Kịch bản đối thoại chi tiết theo cặp GV-HS:
-   - teacherActions: Từng hành động bắt đầu bằng '-', câu hỏi chi tiết hoặc hướng dẫn cụ thể bắt đầu bằng '+', lời nhận xét/chốt trong ngoặc kép "GV nhận xét, kết luận: “...”". Tối thiểu 3-5 bước chi tiết.
-   - studentActions: Tương ứng 1:1 với GV, câu trả lời chi tiết của HS bắt đầu bằng '+'.
-   - Tuyệt đối CẤM viết tóm tắt hành chính ngắn 1-2 câu chung chung. Phải viết kịch bản chi tiết để giáo viên cầm giáo án có thể dạy được ngay.
-3. BẮT BUỘC: Mỗi YCCĐ phân bổ PHẢI được hoạt động triển khai thực chất và gán đủ trong objectiveIds của pha này. Có thể bổ sung objectiveId hợp lệ khác nếu có tích hợp thực tế. Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.
-4. Gán các materialIds ("mat-1",...), sourceIds ("src-1",...) THỰC TẾ được dùng trong pha này.
-5. Sinh khối handoff: knowledge (kiến thức đã chốt), products (sản phẩm hoàn thành), pending (nhiệm vụ chuyển tiếp), bridge (câu nối sang pha sau).${feedbackInstruction}
+2. ${phaseRoleGuard}${mathVerificationGuard}${vietnameseLoadGuard}
+3. BẮT BUỘC: Kịch bản đối thoại chi tiết theo cặp GV-HS khớp 1:1:
+   - Số bước: ${stepBudgetInstruction}
+   - teacherActions[i] và studentActions[i] PHẢI tương ứng trực tiếp 1:1 (GV hỏi/giao việc gì ở bước i -> HS thực hiện/trả lời cụ thể đúng việc đó ở bước i).
+   - Mỗi phần tử teacherActions bắt đầu bằng "- GV ..." (có thể kèm câu hỏi cụ thể hoặc lời chốt trong ngoặc kép “...”); mỗi phần tử studentActions bắt đầu bằng "- HS ..." nêu rõ câu trả lời, phép tính, kết quả cụ thể. BẮT BUỘC đóng ngoặc mảng "teacherActions" trước khi mở khóa "studentActions": [...]; TUYỆT ĐỐI KHÔNG bỏ dòng "- HS ..." vào trong "teacherActions".
+   - Tuyệt đối CẤM viết tóm tắt hành chính ngắn 1-2 câu chung chung ("GV hướng dẫn HS làm bài", "HS lắng nghe và thực hiện").
+4. BẮT BUỘC: Mỗi YCCĐ phân bổ PHẢI được hoạt động triển khai thực chất và gán đủ trong objectiveIds của pha này. Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.
+5. BẮT BUỘC điền "timeBreakdown" phân bổ thời gian các thao tác (tổng ĐÚNG bằng ${durationMins} phút, gồm đúng các khâu có trong hoạt động như instructionMinutes, distributionMinutes, thinkingMinutes, workingMinutes, presentationMinutes, feedbackMinutes, consolidationMinutes, transitionMinutes).
+${phase === "explore" || phase === "practice" ? `6. BẮT BUỘC điền "supportForStudentsNeedingHelp" (gợi ý cụ thể cho HS cần hỗ trợ) và "extensionForEarlyFinishers" (nhiệm vụ mở rộng cho HS hoàn thành sớm).` : `6. Điền đủ learningProducts, successCriteria, expectedAnswer, commonErrors, teacherFeedback.`}
+7. Gán các materialIds ("mat-1",...), sourceIds ("src-1",...) THỰC TẾ được dùng trong pha này (chỉ chọn trong các sourceIds của Tiết ${periodNumber}).
+8. Sinh khối handoff: knowledge (kiến thức đã chốt), products (sản phẩm hoàn thành), pending (nhiệm vụ chuyển tiếp), bridge (câu nối sang pha sau).${feedbackInstruction}
 
 Trả về duy nhất JSON:
 {
@@ -375,7 +693,8 @@ Trả về duy nhất JSON:
     "phase": "${phaseLabel}",
     "title": "${phaseBp.title}",
     "objective": string,
-    "durationMinutes": ${phaseBp.durationMinutes},
+    "durationMinutes": ${durationMins},
+    "timeBreakdown": { "workingMinutes": number, "presentationMinutes": number, "feedbackMinutes": number, "consolidationMinutes": number },
     "teacherActions": string[],
     "studentActions": string[],
     "learningProducts": [string],
@@ -383,6 +702,8 @@ Trả về duy nhất JSON:
     "expectedAnswer": string,
     "commonErrors": string[],
     "teacherFeedback": string[],
+    "supportForStudentsNeedingHelp": string[],
+    "extensionForEarlyFinishers": string[],
     "objectiveIds": string[],
     "organization": "whole_class"|"group"|"pair"|"individual"
   },
@@ -529,9 +850,22 @@ export async function repairStagedPhase(
   }
 
   const identity = sourceFacts.identity;
-  const prompt = `SỬA ĐƠN VỊ PHA: ${currentPhase.phase} (ID: "${currentPhase.activity.id}").
+  const targetPhaseBp = periodBlueprint.periodBlueprint.phases.find((p) => p.phase === currentPhase.phase);
+  const repairSourceIds = new Set<string>([
+    ...(targetPhaseBp?.sourceIds || []),
+    ...(targetPhaseBp?.sourceUnitIds || []),
+    ...(currentPhase.sourceIds || []),
+  ]);
+  const repairSources = (sourceFacts.facts.sourceEvidence || [])
+    .filter((s) => repairSourceIds.has(s.id))
+    .map((s) => ({ id: s.id, label: s.label, text: s.text, page: s.page }));
+
+  const prompt = `SỬA ĐƠN VỊ PHA: ${currentPhase.phase} (ID: "${currentPhase.activity.id}", Tiết ${currentPhase.periodNumber}/${identity.periods} bài "${identity.lessonTitle}").
 Các vấn đề phát hiện từ bộ kiểm tra sư phạm:
 ${issues.map((i) => `- [${i.code}] ${i.message}`).join("\n")}
+
+Dữ kiện SGK BẮT BUỘC của pha này (bám nguyên văn, đủ 100% ý/hình/câu hỏi):
+${JSON.stringify(repairSources)}
 
 Dữ liệu pha hiện tại:
 ${JSON.stringify({
@@ -545,9 +879,9 @@ Dữ liệu Mục I hợp lệ: ${JSON.stringify(outcomes.outcomes.objectiveMeta
 Dữ liệu Mục II hợp lệ: ${JSON.stringify(materials.items.map((m) => m.id))}
 
 Yêu cầu:
-- Bổ sung/sửa đúng các lỗi trên (ví dụ gán đúng objectiveId hợp lệ từ Mục I, materialId từ Mục II, kiểm soát thời lượng).
+- Bổ sung/sửa đúng các lỗi trên (ví dụ sửa đáp án phép tính/trắc nghiệm sai, bổ sung ý SGK bị thiếu, gán đúng objectiveId hợp lệ từ Mục I, materialId từ Mục II, giữ timeBreakdown tổng bằng durationMinutes).
 - GIỮ LẠI các phần đã đạt chuẩn, không viết chung chung.
-- GIỮ NGUYÊN HOẶC NÂNG CẤP cấu trúc kịch bản đối thoại chi tiết (câu hỏi '+', câu trả lời '+', lời GV chốt trong ngoặc kép “...”), tuyệt đối không tóm tắt ngắn gọn thành câu hành chính.
+- GIỮ NGUYÊN HOẶC NÂNG CẤP cấu trúc kịch bản đối thoại chi tiết 1:1 (teacherActions.length === studentActions.length), tuyệt đối không tóm tắt ngắn gọn thành câu hành chính.
 - Trả về JSON sửa hoàn chỉnh theo cấu trúc pha.`;
 
   try {

@@ -260,4 +260,56 @@ describe("shared AI JSON client", () => {
     expect(caughtMessage).not.toContain("App đã thử lại tự động");
     expect(caughtMessage).toContain("Vui lòng thử lại ở yêu cầu kế tiếp");
   });
+
+  it("streams SSE responses for gateway provider and completes immediately upon data: [DONE]", async () => {
+    const encoder = new TextEncoder();
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const chunks = [
+      'data: {"choices":[{"delta":{"content":"{\\"ok\\":"},"finish_reason":null}]}\n\n',
+      'data: {"choices":[{"delta":{"content":"true}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    let idx = 0;
+    const mockReader = {
+      read: vi.fn().mockImplementation(async () => {
+        if (idx < chunks.length) {
+          return { done: false, value: encoder.encode(chunks[idx++]!) };
+        }
+        return { done: true, value: undefined };
+      }),
+      cancel: cancelSpy,
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      headers: { get: (k: string) => (k.toLowerCase() === "content-type" ? "text/event-stream" : null) },
+      body: { getReader: () => mockReader },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const strategy: AiStageStrategy = {
+      stage: "detail",
+      provider: "gateway",
+      model: "gpt-5.6-terra",
+      temperature: 0.5,
+      gatewayBaseUrl: "https://gateway.example.test/v1",
+      gatewayApiKey: "gw-test-key",
+    };
+
+    const result = await withGenerationDeadline(
+      "gateway-sse-test",
+      () => fetchAiJsonContent(strategy, [{ role: "user", content: "Return JSON" }]),
+      undefined,
+      30_000,
+    );
+
+    expect(result).toMatchObject({
+      content: '{"ok":true}',
+      model: "gpt-5.6-terra",
+      provider: "gateway",
+      fallbackUsed: false,
+    });
+    const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(sentBody.stream).toBe(true);
+    expect(cancelSpy).toHaveBeenCalled();
+  });
 });

@@ -21,7 +21,10 @@ import { attachHandwritingVisualsToActivities } from "@/lib/vietnamese-handwriti
 import { attachSgkCropsToActivities } from "@/lib/generation/sgk-crop";
 import { ensureLessonDigitalCompetencies } from "@/lib/digital-competency";
 import { normalizeMathContentDeep } from "@/lib/math-content";
-import { balanceAndNormalizePhaseActivity } from "@/lib/generation/phase-generation";
+import {
+  balanceAndNormalizePhaseActivity,
+  ensureConsistentTimeBreakdown,
+} from "@/lib/generation/phase-generation";
 import type {
   LessonActivity,
   LessonInput,
@@ -412,27 +415,28 @@ function normalizePeriodActivityDurations(
   if (!activities.length) return activities;
   const target = Math.max(20, Number(expectedDuration) || 35);
   const currentTotal = activities.reduce((sum, act) => sum + (Number(act.durationMinutes) || 0), 0);
-  if (currentTotal === target) return activities;
   const cloned = activities.map((act, idx) => ({
     ...act,
     durationMinutes: Number(act.durationMinutes) > 0
       ? Math.round(Number(act.durationMinutes))
       : idx === 1 ? 13 : idx === 2 ? 12 : 5,
   }));
-  let delta = target - cloned.reduce((sum, act) => sum + act.durationMinutes, 0);
-  const order = [2, 1, 3, 0].filter((i) => i < cloned.length);
-  for (const idx of order) {
-    if (delta === 0) break;
-    const minAllowed = idx === 1 || idx === 2 ? 6 : 3;
-    const act = cloned[idx]!;
-    const nextVal = Math.max(minAllowed, act.durationMinutes + delta);
-    delta -= (nextVal - act.durationMinutes);
-    act.durationMinutes = nextVal;
-    if (act.timeBreakdown) {
-      delete act.timeBreakdown;
+  if (currentTotal !== target) {
+    let delta = target - cloned.reduce((sum, act) => sum + act.durationMinutes, 0);
+    const order = [2, 1, 3, 0].filter((i) => i < cloned.length);
+    for (const idx of order) {
+      if (delta === 0) break;
+      const minAllowed = idx === 1 || idx === 2 ? 6 : 3;
+      const act = cloned[idx]!;
+      const nextVal = Math.max(minAllowed, act.durationMinutes + delta);
+      delta -= (nextVal - act.durationMinutes);
+      act.durationMinutes = nextVal;
     }
   }
-  return cloned;
+  return cloned.map((act) => ({
+    ...act,
+    timeBreakdown: ensureConsistentTimeBreakdown(act),
+  }));
 }
 
 export async function assembleStagedSections(
@@ -549,8 +553,9 @@ export async function assembleStagedSections(
       );
     }
 
-    // Normalize period activity durations to exact input.duration (default 35 min)
-    const targetDuration = positiveInteger(input.duration, 35);
+    // Normalize period activity durations (33 min for 35-min TN&XH periods to preserve 2-min transition reserve; else exact input.duration)
+    const rawDuration = positiveInteger(input.duration, 35);
+    const targetDuration = subjectKind === "natural-social" && rawDuration === 35 ? 33 : rawDuration;
     let normalizedPeriodActivities = normalizePeriodActivityDurations(processedActivities, targetDuration);
 
     // Ensure continuityPlan clusters & units assigned to this period are referenced by period activities
@@ -656,9 +661,15 @@ export async function assembleStagedSections(
     : undefined;
   if (continuityPlan) {
     if (Array.isArray(continuityPlan.sourceUnits)) {
+      const unitClusterCounts = new Map<string, number>();
+      for (const c of continuityPlan.clusters || []) {
+        for (const uid of c.sourceUnitIds || []) {
+          unitClusterCounts.set(uid, (unitClusterCounts.get(uid) || 0) + 1);
+        }
+      }
       continuityPlan.sourceUnits = continuityPlan.sourceUnits.map((u) => ({
         ...u,
-        allowReuse: u.allowReuse === true || expectedPeriods > 1,
+        allowReuse: u.allowReuse === true || (unitClusterCounts.get(u.unitId) || 0) > 1,
       }));
     }
     if (Array.isArray(continuityPlan.clusters)) {
@@ -672,7 +683,6 @@ export async function assembleStagedSections(
         return {
           ...c,
           periodNumber: usedInPeriods.size === 1 ? [...usedInPeriods][0] : pNum,
-          mustStayTogether: usedInPeriods.size > 1 ? false : c.mustStayTogether,
           estimatedMinutes: Math.min(15, Number(c.estimatedMinutes) || 12),
         };
       });
@@ -739,7 +749,8 @@ export async function assembleStagedSections(
   const digitalEnriched = sanitizeStigmatizingLabelsDeep(ensureLessonDigitalCompetencies(input, lesson));
   const phaseNames: StagedPhaseName[] = ["warmup", "explore", "practice", "apply"];
   if (Array.isArray(digitalEnriched.periodPlans) && digitalEnriched.periodPlans.length > 0) {
-    const targetDuration = positiveInteger(input.duration, 35);
+    const rawDuration = positiveInteger(input.duration, 35);
+    const targetDuration = subjectKind === "natural-social" && rawDuration === 35 ? 33 : rawDuration;
     digitalEnriched.periodPlans = digitalEnriched.periodPlans.map((pp) => {
       const normalizedActs = normalizePeriodActivityDurations(
         (pp.activities || []).map((act, idx) =>

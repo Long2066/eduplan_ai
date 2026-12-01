@@ -1,4 +1,5 @@
 import { getPedagogyProfile, gradeBandFor } from "./pedagogy-profiles";
+import { buildTeacherGuidePromptSection } from "./teacher-guide-mapping";
 import { buildPhaseQualityPromptBlock } from "./lesson-phase-quality";
 import { getNaturalSocialPedagogyProfile } from "./natural-social-pedagogy";
 import { formatNaturalSocialStartupPromptBlock, selectNaturalSocialStartup } from "./natural-social-startup";
@@ -137,7 +138,10 @@ export function learningContextGuidance(input: LessonInput) {
 - Nếu môi trường nông thôn: ưu tiên tình huống thực tế như ruộng vườn, chợ quê, con đường làng, dòng sông, nghề nghiệp địa phương, quan sát thực tế quanh trường; hoạt động phải làm được trên lớp hoặc sân trường.
 - Nếu môi trường thành thị: ưu tiên tình huống giao thông, công viên, khu dân cư, siêu thị, trường học, dữ liệu/hình ảnh số, bản đồ/sơ đồ đô thị ở mức phù hợp.
 - Nếu học sinh cần hỗ trợ nhiều/học lực không đồng đều: chia nhiệm vụ nhỏ trong Mục III, có câu hỏi gợi ý, phiếu mẫu, cặp đôi hỗ trợ; nếu học sinh khá giỏi: có nhiệm vụ mở rộng, so sánh, giải thích, đề xuất giải pháp.
-- Hoạt động không cần sao chép y nguyên SGK. Dùng ảnh SGK làm căn cứ mục tiêu và phạm vi kiến thức; được thiết kế sinh động, thực tế, sáng tạo vừa phải, miễn đúng mục tiêu bài học và không sa đà trò chơi làm loãng kiến thức.`;
+- Hoạt động không cần sao chép y nguyên SGK. Dùng ảnh SGK làm căn cứ mục tiêu và phạm vi kiến thức; được thiết kế sinh động, thực tế, sáng tạo vừa phải, miễn đúng mục tiêu bài học và không sa đà trò chơi làm loãng kiến thức.${(() => {
+    const teacherGuideBlock = buildTeacherGuidePromptSection(input);
+    return teacherGuideBlock ? `\n\n${teacherGuideBlock}` : "";
+  })()}`;
 }
 
 function formatGuidanceList(items: string[]) {

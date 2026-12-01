@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activityPhaseKey, canonicalizeOrderedActivityPhases, cleanActorPrefix, pairedActivityActions, requiredActivityPhases, sanitizeMaterials } from "./lesson-format";
+import { activityPhaseKey, canonicalizeOrderedActivityPhases, cleanActorPrefix, normalizeActionActor, pairedActivityActions, requiredActivityPhases, sanitizeMaterials } from "./lesson-format";
 import type { LessonActivity } from "@/types/lesson";
 
 function activity(phase: string, title: string): LessonActivity {
@@ -108,5 +108,40 @@ describe("cleanActorPrefix & pairedActivityActions", () => {
       expect(step.teacher).toBeTruthy();
       expect(step.student).toBeTruthy();
     }
+  });
+
+  it("preserves exact 1:1 row alignment when array items contain internal newlines instead of shifting rows", () => {
+    const act: LessonActivity = {
+      phase: "Khám phá",
+      title: "Quan sát tranh Hình 1-4",
+      objective: "Nêu nguyên nhân gây cháy.",
+      teacherActions: [
+        "- GV chiếu Hình 1, 2, 3, 4.\n+ Quan sát Hình 1, em thấy nguy cơ gì?\n+ Vì sao đặt xăng gần bếp dễ cháy?",
+        "- GV chốt kiến thức về các nguyên nhân gây cháy.",
+      ],
+      studentActions: [
+        "- HS quan sát tranh và thảo luận.\n+ Hình 1 có rèm gần bếp lửa; xăng dễ bén lửa.",
+        "- HS lắng nghe và nhắc lại kết luận.",
+      ],
+    };
+
+    const paired = pairedActivityActions(act);
+    expect(paired).toHaveLength(2);
+    expect(paired[0].teacher).toContain("Hình 1, 2, 3, 4");
+    expect(paired[0].student).toContain("rèm gần bếp lửa");
+    expect(paired[1].teacher).toContain("chốt kiến thức");
+    expect(paired[1].student).toContain("nhắc lại kết luận");
+  });
+
+  it("formats direct spoken teacher questions naturally instead of awkward GV prefix", () => {
+    expect(normalizeActionActor("+ Trong phép tính 10 + ? = 14, số 10 gọi là gì?", "GV", "")).toBe(
+      "GV hỏi: Trong phép tính 10 + ? = 14, số 10 gọi là gì?",
+    );
+    expect(normalizeActionActor("+ Cô nêu một việc, nếu đúng các em vỗ tay nhé.", "GV", "")).toBe(
+      "GV nói: Cô nêu một việc, nếu đúng các em vỗ tay nhé.",
+    );
+    expect(normalizeActionActor("- GV chiếu tranh lên bảng.", "GV", "")).toBe(
+      "GV chiếu tranh lên bảng.",
+    );
   });
 });

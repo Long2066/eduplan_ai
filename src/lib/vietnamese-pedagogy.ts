@@ -43,22 +43,22 @@ const signalRules: SignalRule[] = [
   // ── handwriting ──
   {
     type: "handwriting",
-    titleKeywords: /tập viết|viết chữ|chữ hoa|chữ viết thường|nét (cơ bản|chữ)/i,
-    ocrKeywords: /nét (móc|thắt|khuyết|cong|sổ|ngang)|cỡ chữ|dòng kẻ|tô chữ|điểm đặt bút|viết đúng mẫu/i,
+    titleKeywords: /tập viết|viết chữ|chữ hoa|chữ viết hoa|chữ viết thường|nét (cơ bản|chữ)/i,
+    ocrKeywords: /nét (móc|thắt|khuyết|cong|sổ|ngang)|cỡ chữ|dòng kẻ|tô chữ|điểm đặt bút|viết đúng mẫu|chữ viết hoa|mẫu chữ hoa/i,
     weight: 9,
   },
   // ── spelling ──
   {
     type: "spelling",
     titleKeywords: /chính tả|nghe[- ]viết|nhớ[- ]viết|tập chép/i,
-    ocrKeywords: /nghe[- ]viết|nhớ[- ]viết|viết đúng|phân biệt (ch\/tr|s\/x|d\/gi|l\/n|r\/d|ng\/ngh|g\/gh|c\/k|ă\/â|ơ\/ô)|quy tắc chính tả|từ khó/i,
+    ocrKeywords: /nghe[- ]viết|nhớ[- ]viết|tập chép|phân biệt (ch\/tr|s\/x|d\/gi|l\/n|r\/d|ng\/ngh|g\/gh|c\/k|ă\/â|ơ\/ô)|quy tắc chính tả|lỗi chính tả|soát lỗi chính tả/i,
     weight: 9,
   },
   // ── language-knowledge ──
   {
     type: "language-knowledge",
-    titleKeywords: /luyện từ và câu|từ và câu|mở rộng vốn từ|dấu (câu|chấm|phẩy|hỏi|chấm than|hai chấm)|từ (loại|đồng nghĩa|trái nghĩa|nhiều nghĩa|đồng âm|ghép|láy)|kiểu câu|câu (kể|hỏi|cảm|khiến|ghép|đơn|mở rộng)/i,
-    ocrKeywords: /danh từ|động từ|tính từ|đại từ|quan hệ từ|chủ ngữ|vị ngữ|trạng ngữ|bổ ngữ|dấu (chấm|phẩy|hỏi|than|hai chấm|gạch ngang)|câu (kể|hỏi|cảm|khiến)/i,
+    titleKeywords: /luyện từ và câu|từ và câu|mở rộng vốn từ|tìm(?:\s+và\s+phân\s+loại)?\s+từ\s+ngữ|ghép\s+từ\s+ngữ|đặt\s+câu|dấu (câu|chấm|phẩy|hỏi|chấm than|hai chấm)|từ (loại|đồng nghĩa|trái nghĩa|nhiều nghĩa|đồng âm|ghép|láy)|kiểu câu|câu (kể|cảm|khiến|ghép|đơn|mở rộng|giới thiệu|nêu hoạt động|nêu đặc điểm)|kiểu câu hỏi|luyện tập\s*[:：][^.\n]{0,60}(?:từ ngữ|đặt câu|ghép từ|câu giới thiệu|câu nêu hoạt động)/i,
+    ocrKeywords: /danh từ|động từ|tính từ|đại từ|quan hệ từ|chủ ngữ|vị ngữ|trạng ngữ|bổ ngữ|dấu (chấm|phẩy|hỏi|than|hai chấm|gạch ngang)|câu (kể|cảm|khiến|giới thiệu|nêu hoạt động|nêu đặc điểm)|từ ngữ chỉ (?:sự vật|hoạt động|đặc điểm|người|con vật)|ghép từ ngữ/i,
     weight: 9,
   },
   // ── speaking-listening ──
@@ -71,15 +71,15 @@ const signalRules: SignalRule[] = [
   // ── composition ──
   {
     type: "composition",
-    titleKeywords: /tập làm văn|viết (đoạn|bài|thư|đơn|báo cáo)|lập dàn ý|viết (kể|tả|cảm nghĩ|miêu tả|biểu cảm|thuyết minh)|viết sáng tạo/i,
-    ocrKeywords: /dàn (ý|bài)|câu mở đầu|câu kết|đoạn văn|bài văn|viết theo (đề|gợi ý)|chỉnh sửa bài|tiêu chí viết/i,
+    titleKeywords: /tập làm văn|viết (đoạn|bài|thư|đơn|báo cáo|tin nhắn|lời nhắn|bưu thiếp|thời gian biểu|nội quy|thông báo|nhật kí)|soạn tin nhắn|lập dàn ý|viết (kể|tả|cảm nghĩ|miêu tả|biểu cảm|thuyết minh)|viết sáng tạo/i,
+    ocrKeywords: /dàn (ý|bài)|câu mở đầu|câu kết|đoạn văn|bài văn|tin nhắn|lời nhắn|soạn tin nhắn|bưu thiếp|viết theo (đề|gợi ý)|chỉnh sửa bài|tiêu chí viết/i,
     weight: 8,
   },
   // ── reading (broadest, lowest priority) ──
   {
     type: "reading",
-    titleKeywords: /tập đọc|đọc hiểu|bài đọc|đọc (mở rộng|nâng cao)|đọc:|luyện đọc|bài\s+\d+[.:]/i,
-    ocrKeywords: /đọc (thầm|thành tiếng|nối tiếp|phân vai|diễn cảm)|câu hỏi|ý chính|chi tiết|nhân vật|bài (thơ|văn|đọc)|nội dung (bài|đoạn)/i,
+    titleKeywords: /^đọc\b|tập đọc|đọc hiểu|bài đọc|đọc bài (?:thơ|văn)|đọc (mở rộng|nâng cao)|đọc:|luyện đọc|bài\s+\d+[.:]/i,
+    ocrKeywords: /đọc (thầm|thành tiếng|nối tiếp|phân vai|diễn cảm)|câu hỏi đọc hiểu|ý chính|chi tiết|nhân vật|bài (thơ|văn|đọc)|nội dung (bài|đoạn)/i,
     weight: 6,
   },
 ];

@@ -67,13 +67,43 @@ const evidencePattern = /phiếu|bảng|ghi lại|đánh dấu|vẽ|sơ đồ|th
 const compareClassifyPattern = /mô tả|so sánh|giống|khác|phân loại|nhóm|tiêu chí|đặc điểm|dấu hiệu|sắp xếp/i;
 const applicationPattern = /việc nên làm|việc không nên làm|an toàn|vệ sinh|rửa tay|chăm sóc|bảo vệ|môi trường|sức khỏe|ở nhà|ở trường|nơi công cộng|cam kết|thực hiện|ứng xử|giúp đỡ|chia sẻ/i;
 const inquiryPattern = /câu hỏi|dự đoán|con thấy gì|vì sao|điều gì xảy ra|làm thế nào|theo em|nếu|khám phá|tìm hiểu/i;
-const unsafePattern = /uống thử|nếm thử|ngửi trực tiếp|chạm vào ổ điện|dao sắc|kéo sắc|hóa chất|đun nóng|lửa|leo trèo|bắt côn trùng|đuổi bắt động vật|ra đường một mình/i;
+const directUnsafeStudentActionPattern = /uống thử|nếm thử|ngửi trực tiếp|bắt côn trùng|đuổi bắt động vật|ra đường một mình/i;
+const hazardTopicActionPattern = /(?:chạm vào ổ điện|dùng dao sắc|cầm dao sắc|dùng kéo sắc|cầm kéo sắc|tự đốt|đốt lửa|châm lửa|tự đun nóng|đun nóng trực tiếp|tiếp xúc(?: trực tiếp)?(?: với)? hóa chất|tự leo trèo|leo trèo)/i;
+const safeHazardContextPattern = /(?:không(?:\s+được|\s+nên|\s+tự ý)?|tuyệt đối không|tránh|cấm|nhắc(?: nhở)?|cảnh báo|nguy cơ|nguy hiểm|phòng tránh|an toàn|báo người lớn|gọi 114|tranh|hình\s*\d+|tình huống|nhân vật|bạn nhỏ trong tranh|mô phỏng|đóng vai|lỗi thường gặp|hành vi chưa đúng|việc không nên làm)/i;
+
+function hasUnsafeNaturalSocialActivity(activity: LessonActivity): boolean {
+  const segments = [
+    activity.title,
+    activity.objective,
+    ...(activity.teacherActions || []),
+    ...(activity.studentActions || []),
+  ]
+    .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+    .flatMap((s) => s.split(/[.!?\n;]+/))
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const clause of segments) {
+    const hasDirectUnsafe = directUnsafeStudentActionPattern.test(clause);
+    const hasHazardAction = hazardTopicActionPattern.test(clause);
+    if (!hasDirectUnsafe && !hasHazardAction) continue;
+    // If negated/warning/picture-observation/role-play safety discussion, it is teaching safety rather than instructing unsafe practice
+    if (safeHazardContextPattern.test(clause)) {
+      // Still block explicit instructions like "GV yêu cầu HS nếm thử..." even if another word appears
+      if (!/(?:gv|giáo viên)\s*(?:yêu cầu|cho|hướng dẫn|tổ chức)\s*(?:hs|học sinh)\s*(?:uống thử|nếm thử|ngửi trực tiếp|chạm vào ổ điện|tự đốt|đốt lửa|dùng dao sắc|dùng kéo sắc|tự đun nóng)/i.test(clause)) {
+        continue;
+      }
+    }
+    return true;
+  }
+  return false;
+}
 const gradeOverloadPattern = /quang hợp|hệ sinh thái|chuỗi thức ăn|cấu tạo tế bào|kinh tuyến|vĩ tuyến|áp suất khí quyển|phản ứng hóa học|công thức hóa học|phân tích số liệu phức tạp/i;
 const naturalSocialCriteriaPattern = /mô tả được|quan sát được|nêu được|phân loại được|so sánh được|thực hiện được|chọn đúng|đề xuất được|tiêu chí|bằng chứng|hành động/i;
 const sourceDetailOutcomePattern = /\bnhà\s+(?:minh|an|nam|mai|lan|hoa)\b|\bđường\s+hoa ban\b/i;
 const offFocusFamilyPattern = /thẻ việc tốt|nhịp vỗ việc nhà|việc nhà|lau bàn|quét nhà|nấu ăn|gấp quần áo|chăm em|giúp gia đình|nhà gọn\s*[-–]\s*nhà an toàn|ổ điện|bếp nóng|hóa chất|vật sắc nhọn/i;
 const publicAddressPattern = /(?:đọc|nói|chia sẻ|công khai|viết|ghi).{0,70}(?:địa chỉ nhà|địa chỉ nơi ở).{0,70}(?:thật|đầy đủ|trước lớp|cả lớp|trưng bày)|(?:địa chỉ nhà|địa chỉ nơi ở).{0,70}(?:thật|đầy đủ).{0,70}(?:trước lớp|cả lớp|công khai|trưng bày)/i;
-const machineTextPattern = /\b(?:S|V|Q|L)\d+\b|\.\s*[:;]|;\s*[.;]/i;
+const machineTextPattern = /\b(?:S|V|Q|L)\d+\b|(?<!\.)\.\s*[:;]|;\s*[.;]/i;
 const gradeOneWritingActionPattern = /viết|ghi|điền|đọc mẫu|đọc bài|đổi (?:phiếu|thiệp|bài)|tự sửa|viết lại|trưng bày/gi;
 const gradeOneComplexWritingProductPattern = /thiệp|lời mời|thời gian|địa điểm|địa chỉ|phiếu chữ|bảng nhiều ô|đoạn|ba thành phần|3 thành phần/i;
 
@@ -279,7 +309,7 @@ export function validateNaturalSocialLesson(
       const phase = activityPhaseKey(activity);
       const location = { periodNumber, activityId: activity.id, activityIndex };
 
-      if (unsafePattern.test(activityContent)) {
+      if (hasUnsafeNaturalSocialActivity(activity)) {
         findings.push(finding(
           naturalSocialQualityRules.unsafeActivity,
           `${label}, ${activity.phase || "Hoạt động"} có nguy cơ thiếu an toàn với học sinh lớp 1-3; cần thay bằng tranh, mô hình, vật thật an toàn hoặc GV làm mẫu.`,

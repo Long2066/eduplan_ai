@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  findMultipleChoiceMismatch,
   findSimpleArithmeticMismatch,
   latexToReadableText,
   mathContentToReadableText,
@@ -121,5 +122,61 @@ describe("math-content", () => {
   it("creates readable fallback without raw commands", () => {
     expect(latexToReadableText(String.raw`\frac{3}{4} \times 20\,\mathrm{cm}`)).toContain("(3)/(4) × 20 cm");
     expect(mathContentToReadableText(String.raw`Kết quả \(\sqrt{25}=5\)`)).toBe("Kết quả √(25)=5");
+  });
+
+  it("repairs dropped-backslash LaTeX artifacts such as (5,\\mathrm{viên}), (5,\\mathrm{cm}) and nested (? - \\(14 = 25\\))", () => {
+    const broken = String.raw`Việt cho bạn (5,\mathrm{viên}) bi dài (12,\mathrm{cm}); tìm số thích hợp (? - \(14 = 25\)) và (? + 20 = 35).`;
+    const normalized = normalizeMathContent(broken);
+    expect(normalized).toContain("5 viên");
+    expect(normalized).toContain(String.raw`\(12\,\mathrm{cm}\)`);
+    expect(normalized).toContain(String.raw`\(? - 14 = 25\)`);
+    expect(normalized).toContain(String.raw`\(? + 20 = 35\)`);
+    expect(validateMathContent(normalized, { requireDelimitedFormulas: true })).toEqual([]);
+  });
+
+  it("detects wrong multiple-choice letter selection inline and across separated GV/HS multi-item prompts", () => {
+    const wrongInline = "Câu 1a: A. 51; B. 11; C. 61. HS chọn A vì số bị trừ là 25 + 36 = 61.";
+    expect(findMultipleChoiceMismatch(wrongInline)).toEqual({
+      chosenLetter: "A",
+      chosenValue: 51,
+      computedValue: 61,
+      expectedLetter: "C",
+    });
+
+    const wrongSeparated = [
+      "GV nêu Bài 1: a) Biết số trừ là 36 và hiệu là 25, số bị trừ là: A. 51; B. 11; C. 61. b) Biết số bị trừ là 52 và hiệu là 28, số trừ là: A. 80; B. 26; C. 24.",
+      "HS trả lời: a) Chọn A vì 25 + 36 = 61; b) Chọn C vì 52 - 28 = 24.",
+    ].join(" ");
+    expect(findMultipleChoiceMismatch(wrongSeparated)).toMatchObject({
+      chosenLetter: "A",
+      computedValue: 61,
+      expectedLetter: "C",
+    });
+
+    const correctSeparated = [
+      "GV nêu Bài 1: a) A. 51; B. 11; C. 61. b) A. 80; B. 26; C. 24.",
+      "HS trả lời: a) Chọn C vì 25 + 36 = 61; b) Chọn C vì 52 - 28 = 24.",
+    ].join(" ");
+    expect(findMultipleChoiceMismatch(correctSeparated)).toBeNull();
+
+    const selfContradict = "HS trả lời: câu a chọn A vì số bị trừ là 25 + 36 = 61 nhưng đáp án đúng theo các lựa chọn là C. 61.";
+    expect(findMultipleChoiceMismatch(selfContradict)).toMatchObject({
+      chosenLetter: "A",
+      expectedLetter: "C",
+    });
+
+    const optionListNounPhrase = [
+      "GV chiếu Luyện tập 1: a) A. 51; B. 11; C. 61. b) A. 80; B. 34; C. 24.",
+      "HS trao đổi, tính và giơ thẻ đáp án: câu a, số bị trừ là 25 + 36 = 61, đối chiếu các lựa chọn A. 51, B. 11, C. 61 nên chọn C; câu b, số trừ là 52 - 28 = 24, đối chiếu các lựa chọn A. 80, B. 34, C. 24 nên chọn C.",
+    ].join(" ");
+    expect(findMultipleChoiceMismatch(optionListNounPhrase)).toBeNull();
+  });
+
+  it("does not misparse Vietnamese section labels like 'Luyện tập 2: \\(64 - 24 = 40\\)' as division", () => {
+    expect(findSimpleArithmeticMismatch("Luyện tập 2: \\(64 - 24 = 40\\); đáp số: 40 con vịt.")).toBeNull();
+    expect(findSimpleArithmeticMismatch("Luyện tập 2: 64 - 24 = 40; Hoạt động 1: 20 + 15 = 35.")).toBeNull();
+    expect(findSimpleArithmeticMismatch("Hoạt động 2: \\(25 + 14 = 39\\)")).toBeNull();
+    // Genuine wrong division must still be caught
+    expect(findSimpleArithmeticMismatch("Tính 24 : 6 = 5.")).not.toBeNull();
   });
 });

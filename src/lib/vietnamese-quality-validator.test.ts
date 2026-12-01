@@ -696,4 +696,29 @@ describe("validateVietnameseLesson", () => {
     ], ["Đọc đúng tốc độ.", "Tìm được chi tiết."]);
     expect(codes(lessonL4, inputL4)).toContain("TV-QUALITY-45");
   });
+
+  it("không báo giả TV-QUALITY-43 khi bài đọc có trích dẫn câu thơ chứa từ 'kể chuyện' và không báo giả TV-QUALITY-15 khi địa danh thuộc ngữ liệu SGK", () => {
+    const input = makeInput({ lessonTitle: "Bài 2. Về thăm quê", grade: "Lớp 3", hometownProvince: "auto" });
+    const lesson = lessonFor(input.lessonTitle, input.grade, [
+      activity({
+        title: "Đọc bài thơ và tìm hiểu từ ngữ",
+        objective: "Đọc rõ ràng bài thơ Về thăm quê và ngắt nghỉ phù hợp.",
+        inputOrMaterials: ["Bài thơ Về thăm quê (SGK trang 13), chú thích Huyện Đông Anh thuộc Hà Nội."],
+        teacherActions: [
+          "GV hướng dẫn luyện đọc câu dài: “Thoáng nghe / bà kể chuyện / Gió thơm say / chập chờn.”",
+          "GV giới thiệu chú thích tên riêng Đông Anh (huyện thuộc Hà Nội) theo SGK trang 14.",
+        ],
+        studentActions: [
+          "HS luyện đọc nối tiếp các khổ thơ và ngắt nghỉ câu dài.",
+          "HS đọc chú thích tên riêng Đông Anh.",
+        ],
+        learningProducts: ["Lượt đọc nối tiếp bài thơ Về thăm quê có ngắt nghỉ phù hợp."],
+        successCriteria: ["Đọc đúng, rõ tiếng và ngắt nghỉ phù hợp ở câu thơ dài."],
+      }),
+    ], ["Đọc đúng và ngắt nghỉ phù hợp."]);
+
+    const found = codes(lesson, input);
+    expect(found).not.toContain("TV-QUALITY-43");
+    expect(found).not.toContain("TV-QUALITY-15");
+  });
 });

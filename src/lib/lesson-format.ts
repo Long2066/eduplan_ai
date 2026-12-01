@@ -42,8 +42,15 @@ function cleanActionText(value: string) {
   const trimmed = (value || "").trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").trim();
   if (trimmed.includes("\n")) {
     return trimmed
-      .replace(/^[-–—•*+\s]+/, "")
-      .replace(/\r\n/g, "\n");
+      .replace(/\r\n/g, "\n")
+      .split("\n")
+      .map((line, idx) => {
+        const cleanedLine = line.trim();
+        if (idx === 0) return cleanedLine.replace(/^[-–—•*+\s]+/, "").trim();
+        return cleanedLine;
+      })
+      .filter(Boolean)
+      .join("\n");
   }
   return trimmed
     .replace(/^[-–—•*+\s]+/, "")
@@ -53,12 +60,30 @@ function cleanActionText(value: string) {
 const internalActivityMetadataPattern = /^(học liệu\/đầu vào|học liệu|đầu vào|cách tổ chức|tiêu chí thành công|đáp án dự kiến|lỗi thường gặp|phản hồi của gv|hỗ trợ hs cần giúp đỡ|mở rộng cho hs hoàn thành sớm)\s*[:：-]/i;
 
 function cleanRenderableActionText(value: string) {
-  return cleanActionText(value)
+  const cleaned = cleanActionText(value);
+  if (cleaned.includes("\n")) {
+    return cleaned
+      .split("\n")
+      .map((line) => line.replace(/^(?:\*+\s*)?cách tiến hành\s*[:：-]\s*/i, "").trim())
+      .filter((line) => line && !internalActivityMetadataPattern.test(line))
+      .join("\n")
+      .trim();
+  }
+  const stripped = cleaned
     .replace(/^(?:\*+\s*)?cách tiến hành\s*[:：-]\s*/i, "")
     .trim();
+  return internalActivityMetadataPattern.test(stripped) ? "" : stripped;
 }
 
 function renderableActionArray(value: unknown) {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item === "string") return cleanRenderableActionText(item);
+        return safeStringArray(item).map(cleanRenderableActionText).filter(Boolean).join("\n");
+      })
+      .filter((item) => item && !internalActivityMetadataPattern.test(item));
+  }
   return safeStringArray(value)
     .map(cleanRenderableActionText)
     .filter((item) => item && !internalActivityMetadataPattern.test(item));
@@ -78,8 +103,23 @@ export function cleanActorPrefix(value: string | undefined): string {
   return text;
 }
 
+const teacherActionLeadVerbPattern = /^(?:giới thiệu|chiếu|treo|phát|giao|yêu cầu|hướng dẫn|hỏi|đặt|nêu|đọc|viết|vẽ|tổ chức|mời|gọi|cho|chia|quan sát|nhận xét|chốt|kết luận|tổng kết|khen|tuyên dương|động viên|sửa|gợi|nhắc|dặn|kiểm tra|thu|đối chiếu|chữa|chuyển|dẫn|khái quát|thị phạm|làm mẫu|bật|mở|gắn|dán|đưa|trình bày|khuyến khích|hỗ trợ|giải thích|phân tích|tóm tắt|lưu ý|bổ sung|kết hợp|chỉ|bấm|tạo|chuẩn bị|ghi|kể|hát|bắt nhịp|điều hành|theo dõi|đánh giá|khởi động|kết nối|lắng nghe|xem|tiếp tục|phối hợp|cùng|sử dụng|dùng|nói|thực hiện|nhấn mạnh|nhắc lại|yêu|góp ý|trao đổi|cung cấp|đọc mẫu|đọc lại|cùng hs|giúp)/i;
+
+const teacherDirectSpeechLeadPattern = /^(?:các em|em hãy|em nào|em có|em thấy|em đã|con hãy|con thấy|cô |thầy |trong phép tính|trong hình|trong tranh|trong bảng|bài toán|theo em|vì sao|tại sao|nếu |bạn nào|đố các em|đố bạn|ai |hãy |chúng ta|chúng mình|mời cả lớp|muốn tìm|để tìm|khi |ở hình|ở tranh|những |mọi người)/i;
+
 export function normalizeActionActor(value: string | undefined, actor: "GV" | "HS", fallback: string) {
   const action = cleanActorPrefix(value) || cleanActorPrefix(fallback);
+  if (actor === "GV") {
+    const firstLine = action.split("\n")[0]?.trim() || "";
+    if (firstLine && !teacherActionLeadVerbPattern.test(firstLine)) {
+      if (firstLine.endsWith("?") || /\?\s*$/.test(firstLine)) {
+        return `GV hỏi: ${action}`.trim();
+      }
+      if (teacherDirectSpeechLeadPattern.test(firstLine)) {
+        return `GV nói: ${action}`.trim();
+      }
+    }
+  }
   return `${actor} ${action}`.trim();
 }
 

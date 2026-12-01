@@ -121,7 +121,15 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
 
   if (!isGatewayOnly && (apiKey || gateway.openaiApiKey)) {
     const directKey = gateway.openaiApiKey || apiKey;
-    const directModel = gateway.openaiPlusOcrModel || gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL;
+    const rawDirectModel = plan === "plus"
+      ? (gateway.openaiPlusOcrModel || gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL)
+      : (gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL);
+    const isNonVisionImageGenModel = /^(?:gpt-image|dall-e|imagen)/i.test(rawDirectModel.trim());
+    const directModel = isNonVisionImageGenModel
+      ? (!/^(?:gpt-image|dall-e|imagen)/i.test(String(gateway.openaiFreeOcrModel || "").trim()) && gateway.openaiFreeOcrModel
+        ? gateway.openaiFreeOcrModel
+        : OPENAI_OCR_FALLBACK_MODEL || "gpt-4o-mini")
+      : rawDirectModel;
     candidates.push({
       model: directModel,
       provider: "openai",
@@ -130,7 +138,7 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
       reasoningEffort: OPENAI_OCR_REASONING_EFFORT,
       isGateway: false,
     });
-    if (OPENAI_OCR_FALLBACK_MODEL && OPENAI_OCR_FALLBACK_MODEL !== OPENAI_OCR_MODEL) {
+    if (OPENAI_OCR_FALLBACK_MODEL && OPENAI_OCR_FALLBACK_MODEL !== directModel) {
       candidates.push({
         model: OPENAI_OCR_FALLBACK_MODEL,
         provider: "openai",
@@ -154,6 +162,7 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
     const model = candidate.model;
     const { useResponsesApi, body } = buildOpenAiOcrRequest({
       model: candidate.model,
+      provider: candidate.provider,
       imageDataUrls,
       reasoningEffort: candidate.reasoningEffort,
       maxOutputTokens: OPENAI_OCR_MAX_OUTPUT_TOKENS,

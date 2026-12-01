@@ -12,7 +12,7 @@ export type MathContentIssue = {
 };
 
 const forbiddenLatexCommand = /\\(?:def|gdef|edef|xdef|newcommand|renewcommand|providecommand|include|input|write|openout|read|csname|htmlClass|htmlId|htmlStyle|htmlData|href|url)\b/i;
-const rawLatexCommand = /\\(?:frac|dfrac|tfrac|sqrt|times|div|cdot|pm|leq|geq|neq|begin\s*\{(?:array|aligned|matrix|cases)\})/;
+const rawLatexCommand = /\\(?:frac|dfrac|tfrac|sqrt|times|div|cdot|pm|leq|geq|neq|mathrm|text|ldots|dots|cdots|square|Box|begin\s*\{(?:array|aligned|matrix|cases)\})/;
 const plainFormulaPattern = /(?:^|[\s:;(])(?:(?:[A-Za-z]\s*=\s*)?\d+(?:[.,]\d+)?\s*(?:[+×÷=<>]|<=|>=|!=)\s*\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*[−–—-]\s*\d+(?:[.,]\d+)?\s*=)/;
 
 function repairOverEscapedMathSource(value: string) {
@@ -22,7 +22,34 @@ function repairOverEscapedMathSource(value: string) {
     .replace(/\\\\\(/g, String.raw`\(`)
     .replace(/\\\\\)/g, String.raw`\)`)
     .replace(/\\\\\[/g, String.raw`\[`)
-    .replace(/\\\\\]/g, String.raw`\]`);
+    .replace(/\\\\\]/g, String.raw`\]`)
+    // Repair nested broken delimiters from dropped outer backslash, e.g. "(? - \(14 = 25\))" or "(? = \(64 - 24 = 40))"
+    .replace(
+      /(?<!\\)\(\s*(\?|\d+(?:[.,]\d+)?)\s*([+×÷:=−–—-])\s*\\\(\s*([^)\n]{1,60}?)\s*(?:\\\))?\s*\)/g,
+      (_m, left: string, op: string, inner: string) => String.raw`\(${left} ${op} ${inner.trim()}\)`,
+    )
+    // Repair dropped-backslash inline math containing raw LaTeX commands:
+    // - Pure number + Vietnamese accented unit like "(5,\mathrm{viên})" -> plain Vietnamese "5 viên" (avoids KaTeX unicodeTextInMathMode)
+    // - SI/ASCII math like "(5,\mathrm{cm})" or "(2\times 3)" -> "\(5\,\mathrm{cm}\)"
+    .replace(
+      /(?<!\\)\(([^()\n]{0,80}\\[A-Za-z]+[^()\n]{0,80})\)/g,
+      (_m, inner: string) => {
+        const plainVietUnit = inner.trim().match(/^(\d+(?:[.,]\d+)?)\s*(?:\\,|\\;|,)?\s*\\(?:mathrm|text)\s*\{([^}]*[^\x00-\x7F][^}]*)\}$/);
+        if (plainVietUnit) {
+          return `${plainVietUnit[1]} ${plainVietUnit[2]!.trim()}`;
+        }
+        const cleanedInner = inner.replace(/(\d)\s*,\s*\\(mathrm|text)\b/g, String.raw`$1\,\\$2`);
+        return String.raw`\(${cleanedInner}\)`;
+      },
+    )
+    // Repair dropped-backslash placeholder equations like "(? + 20 = 35)" or "(14 + ? = 28)"
+    .replace(
+      /(?<!\\)\(\s*(\?|\d+(?:[.,]\d+)?)\s*([+×÷:\-−–—])\s*(\?|\d+(?:[.,]\d+)?)\s*=\s*(\?|\d+(?:[.,]\d+)?)\s*\)/g,
+      (match, a: string, op: string, b: string, c: string) => {
+        if (a !== "?" && b !== "?" && c !== "?") return match;
+        return String.raw`\(${a} ${op} ${b} = ${c}\)`;
+      },
+    );
 }
 
 function repairOverEscapedLatexCommands(value: string) {
@@ -122,13 +149,14 @@ export function findSimpleArithmeticMismatch(value: string) {
   const rawCleaned = repairOverEscapedMathSource(String(value || ""));
   // Replace colon labels like "Bài 2: 92 + 74" or "Cách 1 : 68 + 207" and LaTeX blank placeholders before scanning
   const cleaned = rawCleaned
+    .replace(/(\d)\s*:\s*(?=\\[\(\[])/gu, "$1; ")
     .replace(/\\\(|\\\)|\\\[|\\\]/g, " ")
     .replace(/(\d)(?:\{,\}|\\\\[,;:!]|\\[,;:!])(\d{3}\b)/g, "$1$2")
     .replace(/(\d)(?:\{,\}|\\\\[,;:!]|\\[,;:!])(\d{3}\b)/g, "$1$2")
     .replace(/(\d)\{,\}(\d)/g, "$1.$2")
     .replace(/\\(?:dots|ldots|cdots|square|Box|text\s*\{\s*\?\s*\})|\[\s*\?\s*\]|\(\s*\?\s*\)|\.{3,}|_{2,}|…/gu, " ? ")
     .replace(
-      /(?:bài|câu|ý|phần|nhiệm vụ|nhóm|tổ|cách|bước|mẫu|ví dụ|phiếu|hình|tiết|đợt|lần|tỉ lệ|tỉ số)\s*\d+\s*:/giu,
+      /(?:bài|câu|ý|phần|nhiệm vụ|nhóm|tổ|cách|bước|mẫu|ví dụ|phiếu|hình|tiết|đợt|lần|tỉ lệ|tỉ số|luyện tập|hoạt động|khám phá|vận dụng|thực hành|trò chơi|cột|dòng|hàng|mục|tình huống|đề|vòng|phút)\s*\d+\s*:/giu,
       "; ",
     )
     .replace(/(?:^|[.;(\n\r[-])\s*\d+\s*:\s+/gu, "; ");
@@ -186,6 +214,135 @@ export function findSimpleArithmeticMismatch(value: string) {
   return null;
 }
 
+export type MultipleChoiceMismatch = {
+  chosenLetter: string;
+  chosenValue: number;
+  computedValue: number;
+  expectedLetter: string;
+};
+
+export function findMultipleChoiceMismatch(value: string): MultipleChoiceMismatch | null {
+  const cleaned = repairOverEscapedMathSource(String(value || ""))
+    .replace(/\\\(|\\\)|\\\[|\\\]/g, " ")
+    .replace(/(\d)(?:\{,\}|\\\\[,;:!]|\\[,;:!])(\d{3}\b)/g, "$1$2")
+    .replace(/(\d)\{,\}(\d)/g, "$1.$2");
+
+  // Catch explicit mid-sentence self-contradictions like "chọn A vì ... nhưng đáp án đúng ... là C. 61"
+  const selfContradict = cleaned.match(
+    /(?:chọn|khoanh(?:\s+vào)?)\s*([A-D])\b[^.\n]{0,120}?\bnhưng\s+đáp\s*án\s+đúng[^.\n]{0,60}?\b([A-D])\s*[.:)]?\s*(-?\d+(?:[.,]\d+)?)?/iu,
+  );
+  if (selfContradict && selfContradict[1]!.toUpperCase() !== selfContradict[2]!.toUpperCase()) {
+    const val = selfContradict[3] ? Number(selfContradict[3].replace(",", ".")) : NaN;
+    return {
+      chosenLetter: selfContradict[1]!.toUpperCase(),
+      chosenValue: NaN,
+      computedValue: Number.isFinite(val) ? val : NaN,
+      expectedLetter: selfContradict[2]!.toUpperCase(),
+    };
+  }
+
+  // Match multiple-choice numeric option blocks like "A. 51; B. 11; C. 61" (optionally with D)
+  const optionBlockPattern = /\bA\s*[.:)]\s*(-?\d+(?:[.,]\d+)?)\s*(?:[;,/|]|\s+)+\s*B\s*[.:)]\s*(-?\d+(?:[.,]\d+)?)(?:\s*(?:[;,/|]|\s+)+\s*C\s*[.:)]\s*(-?\d+(?:[.,]\d+)?))?(?:\s*(?:[;,/|]|\s+)+\s*D\s*[.:)]\s*(-?\d+(?:[.,]\d+)?))?/g;
+  const rawBlocks = Array.from(cleaned.matchAll(optionBlockPattern));
+  if (!rawBlocks.length) return null;
+
+  const parsedBlocks = rawBlocks.map((match) => {
+    const options = new Map<string, number>();
+    const letters = ["A", "B", "C", "D"] as const;
+    letters.forEach((letter, idx) => {
+      const rawNum = match[idx + 1];
+      if (rawNum !== undefined) {
+        const parsed = Number(rawNum.replace(",", "."));
+        if (Number.isFinite(parsed)) options.set(letter, parsed);
+      }
+    });
+    const startIdx = match.index ?? 0;
+    const prefix = cleaned.slice(Math.max(0, startIdx - 120), startIdx);
+    const labelMatches = Array.from(prefix.matchAll(/(?:câu|bài|ý|phần)?\s*(\d+[a-d]|[a-d])\s*[.):]/gi));
+    const label = labelMatches.length ? labelMatches[labelMatches.length - 1]![1]!.toLowerCase() : "";
+    return { startIdx, endIdx: startIdx + match[0].length, options, label };
+  }).filter((b) => b.options.size >= 2);
+
+  if (!parsedBlocks.length) return null;
+
+  const choicePattern = /(?:chọn|khoanh(?:\s+vào)?|đáp\s*án(?:\s+đúng)?(?:\s+là)?)\s*(?:đáp\s*án\s*|phương\s*án\s*)?([A-D])\b/giu;
+  for (const choiceMatch of cleaned.matchAll(choicePattern)) {
+    const choiceIdx = choiceMatch.index ?? 0;
+    if (choiceIdx < parsedBlocks[0]!.endIdx) continue;
+    const beforeChoice = cleaned.slice(Math.max(0, choiceIdx - 45), choiceIdx);
+    const afterChoice = cleaned.slice(choiceIdx + choiceMatch[0].length, choiceIdx + choiceMatch[0].length + 45);
+    if (/(?:lựa|các\s+lựa|không|tránh|nhầm|sai|thay vì)\s*$/iu.test(beforeChoice.trim())) continue;
+    // Skip option-list enumerations like "lựa chọn A. 51, B. 11, C. 61" or "chọn A, B hoặc C"
+    if (/^\s*(?:[.:)]\s*-?\d+(?:[.,]\d+)?\s*(?:[;,/|]|\s+)+\s*B\b|(?:,|hoặc|hay|\/)\s*[B-D]\b)/iu.test(afterChoice)) continue;
+
+    const chosenLetter = choiceMatch[1]!.toUpperCase();
+    // Inspect local clause around the choice for a computed/stated answer
+    const clauseStart = Math.max(0, Math.max(cleaned.lastIndexOf(".", choiceIdx), cleaned.lastIndexOf(";", choiceIdx), cleaned.lastIndexOf("\n", choiceIdx)) + 1);
+    const nextStopCandidates = [
+      cleaned.indexOf(".", choiceIdx + choiceMatch[0].length),
+      cleaned.indexOf(";", choiceIdx + choiceMatch[0].length),
+      cleaned.indexOf("\n", choiceIdx + choiceMatch[0].length),
+    ].filter((pos) => pos >= 0);
+    const clauseEnd = nextStopCandidates.length
+      ? Math.min(...nextStopCandidates) + 1
+      : Math.min(cleaned.length, choiceIdx + 140);
+    const clause = cleaned.slice(clauseStart, clauseEnd);
+
+    const candidateValues: number[] = [];
+    for (const eqMatch of clause.matchAll(/=\s*(-?\d+(?:[.,]\d+)?)/g)) {
+      const n = Number(eqMatch[1]!.replace(",", "."));
+      if (Number.isFinite(n)) candidateValues.push(n);
+    }
+    if (!candidateValues.length) {
+      for (const statedMatch of clause.matchAll(/(?:số bị trừ|số trừ|số hạng|kết quả|đáp số)\s*(?:là|bằng)\s*(-?\d+(?:[.,]\d+)?)/giu)) {
+        const n = Number(statedMatch[1]!.replace(",", "."));
+        if (Number.isFinite(n)) candidateValues.push(n);
+      }
+    }
+    if (!candidateValues.length) continue;
+
+    const finalResult = candidateValues[candidateValues.length - 1]!;
+    const clauseLabelMatch = clause.match(/(?:câu|bài|ý|phần)?\s*(\d+[a-d]|[a-d])\s*[.):]/i);
+    const clauseLabel = clauseLabelMatch ? clauseLabelMatch[1]!.toLowerCase() : "";
+
+    const priorBlocks = parsedBlocks.filter((b) => b.endIdx <= choiceIdx);
+    if (!priorBlocks.length) continue;
+
+    // 1. Prefer a block whose sub-item label matches the clause label (e.g. "1a" or "a")
+    let targetBlock = clauseLabel
+      ? [...priorBlocks].reverse().find((b) => b.label && (b.label === clauseLabel || b.label.endsWith(clauseLabel) || clauseLabel.endsWith(b.label)))
+      : undefined;
+    // 2. Otherwise if exactly one prior block contains finalResult among its options, use it (handles GV listing 1a & 1b before HS answers both)
+    if (!targetBlock) {
+      const matchingResultBlocks = priorBlocks.filter((b) =>
+        [...b.options.values()].some((val) => Math.abs(val - finalResult) <= 1e-9),
+      );
+      if (matchingResultBlocks.length === 1) {
+        targetBlock = matchingResultBlocks[0];
+      }
+    }
+    // 3. Fallback to nearest preceding block
+    if (!targetBlock) {
+      targetBlock = priorBlocks[priorBlocks.length - 1]!;
+    }
+
+    const chosenValue = targetBlock.options.get(chosenLetter);
+    if (chosenValue === undefined) continue;
+    if (Math.abs(finalResult - chosenValue) > 1e-9) {
+      const expectedEntry = [...targetBlock.options.entries()].find(([, val]) => Math.abs(val - finalResult) <= 1e-9);
+      if (expectedEntry) {
+        return {
+          chosenLetter,
+          chosenValue,
+          computedValue: finalResult,
+          expectedLetter: expectedEntry[0],
+        };
+      }
+    }
+  }
+  return null;
+}
+
 function normalizeUnicodeSquareRoot(value: string) {
   return value
     .replace(/√\s*\(([^()]+)\)/g, String.raw`\sqrt{$1}`)
@@ -194,6 +351,7 @@ function normalizeUnicodeSquareRoot(value: string) {
 
 export function normalizeLatexExpression(expression: string) {
   return normalizeUnicodeSquareRoot(repairOverEscapedLatexCommands(expression))
+    .replace(/\\mathrm\s*\{([^}]*[^\x00-\x7F][^}]*)\}/g, String.raw`\text{$1}`)
     .replace(/(\d)\{,\}(\d{3}\b)/g, String.raw`$1\,$2`)
     .replace(/[−–—]/g, "-")
     .replace(/×/g, String.raw`\times `)
@@ -284,7 +442,13 @@ export function validateMathContent(value: string, options: { requireDelimitedFo
       continue;
     }
     try {
-      katex.renderToString(expression, { displayMode: segment.type === "display-math", output: "mathml", throwOnError: true, strict: "error", trust: false });
+      katex.renderToString(expression, {
+        displayMode: segment.type === "display-math",
+        output: "mathml",
+        throwOnError: true,
+        strict: (errorCode) => (errorCode === "unicodeTextInMathMode" ? "ignore" : "error"),
+        trust: false,
+      });
     } catch (error) {
       issues.push({ code: "invalid-latex", message: `Cú pháp LaTeX không hợp lệ: ${error instanceof Error ? error.message : "không thể render"}.`, expression });
     }

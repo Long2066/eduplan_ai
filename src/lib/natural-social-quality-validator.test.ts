@@ -390,6 +390,81 @@ describe("validateNaturalSocialLesson", () => {
     expect(findings.some((finding) => finding.code === "NSXH-QUALITY-06")).toBe(true);
   });
 
+  it("does NOT false-positive NSXH-QUALITY-06 on fire-prevention and electrical-safety lessons", () => {
+    const input = makeInput({
+      subject: "Tự nhiên và Xã hội",
+      grade: "Lớp 3",
+      lessonTitle: "Bài 2. Phòng tránh hỏa hoạn khi ở nhà",
+    });
+    const fireLesson = lesson({
+      generalInfo: {
+        subject: "Tự nhiên và Xã hội",
+        grade: "Lớp 3",
+        lessonTitle: "Bài 2. Phòng tránh hỏa hoạn khi ở nhà",
+        periods: 1,
+        duration: 35,
+      },
+      activities: [
+        ...lesson().activities.slice(0, 1),
+        activity({
+          phase: "Khám phá",
+          title: "Tìm hiểu nguyên nhân gây cháy qua Hình 1–4",
+          objective: "Nêu được nguyên nhân gây hỏa hoạn và cách phòng tránh cháy nổ khi ở nhà.",
+          teacherActions: [
+            "GV chiếu tranh Hình 1, 2, 3, 4 có bếp lửa gần rèm cửa, can xăng, ổ điện quá tải và hỏi: Những hành vi nào gây nguy cơ cháy?",
+            "GV nhắc HS tuyệt đối không chạm vào ổ điện, không đến gần nguồn lửa và hóa chất dễ cháy.",
+          ],
+          studentActions: [
+            "HS quan sát tranh, nêu nguy cơ cháy do bếp lửa, can xăng và nhắc nhau tránh xa nguồn lửa, không dùng hóa chất dễ cháy gần bếp.",
+            "HS đóng vai xử lí tình huống khi thấy mùi ga và gọi 114, báo người lớn.",
+          ],
+        }),
+        ...lesson().activities.slice(2),
+      ],
+    });
+    const findings = validateNaturalSocialLesson(fireLesson, input);
+    expect(findings.some((finding) => finding.code === "NSXH-QUALITY-06")).toBe(false);
+  });
+
+  it("does NOT false-positive NSXH-QUALITY-18 on Vietnamese ellipsis sentence frames like '...;'", () => {
+    const input = makeInput({
+      subject: "Tự nhiên và Xã hội",
+      grade: "Lớp 3",
+      lessonTitle: "Bài 2. Phòng tránh hỏa hoạn khi ở nhà",
+    });
+    const candidate = lesson({
+      activities: [
+        ...lesson().activities.slice(0, 1),
+        activity({
+          phase: "Khám phá",
+          title: "Nhận diện nguy cơ cháy",
+          teacherActions: [
+            "GV cho HS luyện nói theo khung câu: “Hình số ... có nguy cơ cháy vì ...; để phòng tránh, cần ...”.",
+          ],
+          studentActions: [
+            "HS quan sát tranh và hoàn thiện khung câu: “Em thấy ...; có thể ...”.",
+          ],
+        }),
+        ...lesson().activities.slice(2),
+      ],
+    });
+    const findings = validateNaturalSocialLesson(candidate, input);
+    expect(findings.some((finding) => finding.code === "NSXH-QUALITY-18")).toBe(false);
+
+    const broken = lesson({
+      activities: [
+        ...lesson().activities.slice(0, 1),
+        activity({
+          phase: "Khám phá",
+          title: "Lỗi dấu câu",
+          teacherActions: ["GV yêu cầu HS quan sát tranh.; và trả lời câu hỏi."],
+        }),
+        ...lesson().activities.slice(2),
+      ],
+    });
+    expect(validateNaturalSocialLesson(broken, input).some((finding) => finding.code === "NSXH-QUALITY-18")).toBe(true);
+  });
+
   it("ignores other subjects", () => {
     const input = makeInput({ subject: "Toán", grade: "Lớp 2", lessonTitle: "Phép cộng" });
     expect(validateNaturalSocialLesson(lesson(), input)).toHaveLength(0);

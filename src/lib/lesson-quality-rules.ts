@@ -7,7 +7,7 @@ export type LessonQualityRule = {
   description: string;
 };
 
-export const observableOutcomeVerbPattern = /(đọc|viết|nêu|trả lời|tìm|xác định|quan sát|ghi lại|phân loại|điền|sửa|trao đổi|vận dụng|trình bày|giải thích|so sánh|mô tả|thực hiện|chăm sóc|bảo vệ|lựa chọn|tính|giải|lập|vẽ|nhận biết|chỉ ra|kể|phân tích|đánh giá|tạo|hoàn thành|ngắt nghỉ)\s+(được|đúng|rõ ràng|phù hợp)?/i;
+export const observableOutcomeVerbPattern = /(đọc|viết|nêu|trả lời|tìm|xác định|quan sát|ghi lại|phân loại|điền|sửa|trao đổi|chia sẻ|hợp tác|lắng nghe|vận dụng|trình bày|giải thích|so sánh|mô tả|thực hiện|chăm sóc|bảo vệ|giữ gìn|giữ|lựa chọn|tính|giải|lập|vẽ|nhận biết|chỉ ra|kể|phân tích|đánh giá|tạo|hoàn thành|ngắt nghỉ|ứng xử|phòng tránh|xử lí|xử lý|đề xuất|nhắc nhở|nhắc|giới thiệu|ghi nhớ|học thuộc|đặt câu|sắp xếp|chủ động|tích cực|thể hiện|hỗ trợ|giúp đỡ|tuân thủ|tôn trọng|kiểm tra|đối chiếu|nhận xét)\s*(được|đúng|rõ ràng|phù hợp)?/i;
 
 export const genericOutcomePatterns: RegExp[] = [
   /hoàn thành yêu cầu học tập trọng tâm/i,

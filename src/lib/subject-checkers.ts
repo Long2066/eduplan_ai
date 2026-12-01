@@ -79,7 +79,7 @@ const mechanicalVietnameseOutcomePattern = /thực hiện được qua|sử dụ
 const vietnameseMorningWordsPattern = /ban mai|sáng sớm|bình minh|sớm mai|rạng sáng/i;
 const vietnameseMovementWordsPattern = /khuân|vác|lôi|bê|xách|kéo|đẩy/i;
 const vietnameseSoundMeaningPattern = /(?:từ|nhóm|trường nghĩa|đồng nghĩa).{0,90}(?:âm thanh|tiếng động|tiếng kêu|tiếng vang)|(?:âm thanh|tiếng động|tiếng kêu|tiếng vang).{0,90}(?:từ|nhóm|đồng nghĩa)/i;
-const vietnameseOutcomeVerbPattern = /^(?:Đọc|Hiểu|Tìm|Xác định|Sắp xếp|Nêu|Lựa chọn|Đặt câu|Viết|Tự sửa)\b/iu;
+const vietnameseOutcomeVerbPattern = /^(?:Đọc|Hiểu|Tìm|Xác định|Sắp xếp|Nêu|Lựa chọn|Đặt câu|Viết|Tự sửa|So sánh|Phân biệt|Phân loại|Kể|Nói|Nghe|Ghép|Học thuộc|Trả lời|Tạo|Chia sẻ|Trình bày|Nhận diện|Nhận xét|Hoàn thành|Ghi nhớ|Chép)\b/iu;
 const vietnameseDifferentiationTemplatePattern = /ba từ khóa|có một bằng chứng|giải thích tác dụng|phân tích tác dụng/i;
 const vietnameseGrade2OverAnalysisPattern = /giải thích tác dụng|phân tích tác dụng|hiệu quả của nhịp|phân tích nghệ thuật|biện pháp nghệ thuật|phép lặp|hàm ý|hình ảnh nghệ thuật/i;
 
@@ -104,10 +104,11 @@ function hasVietnameseSynonymSemanticIssue(text: string) {
   return (vietnameseMorningWordsPattern.test(text) || vietnameseMovementWordsPattern.test(text)) && vietnameseSoundMeaningPattern.test(text);
 }
 
-function hasVietnameseOutcomeGroup(outcomes?: Partial<LessonOutcomes>) {
+function hasVietnameseOutcomeGroup(outcomes?: Partial<LessonOutcomes>, isMultiPeriodSubPeriod = false) {
   const knowledge = outcomes?.knowledgeAndSkills || [];
+  const minCount = isMultiPeriodSubPeriod ? 1 : 4;
   return (
-    knowledge.length >= 4 &&
+    knowledge.length >= minCount &&
     knowledge.length <= 6 &&
     knowledge.every((item) => vietnameseOutcomeVerbPattern.test(item.trim())) &&
     Boolean(outcomes?.generalCompetencies?.length) &&
@@ -139,6 +140,13 @@ function vietnameseSourceTaskMissingAnswer(activity: LessonPlan["activities"][nu
   return vietnameseListedAnswerItemCount(answer) < (expectsSix ? 5 : 2);
 }
 
+const vietnameseClassroomStopWords = new Set([
+  "anh", "bai", "ban", "bang", "cac", "can", "cau", "cho", "cua", "dat", "den", "doc", "duoc", "dung",
+  "giao", "hoc", "hoac", "hoi", "khi", "lam", "lop", "mot", "muc", "nang", "neu", "nghe", "nhom", "noi",
+  "pham", "qua", "quan", "sach", "san", "sat", "sau", "sgk", "sinh", "the", "theo", "thuc", "tiet", "tieu",
+  "tra", "tranh", "trong", "vao", "vien", "viet", "voi", "xet", "yeu", "nhan", "chot", "gioi", "thieu", "cap",
+]);
+
 function vietnameseDuplicateActivityTexts(activities: LessonPlan["activities"]) {
   const normalize = (value: string) => value
     .normalize("NFD")
@@ -148,21 +156,31 @@ function vietnameseDuplicateActivityTexts(activities: LessonPlan["activities"]) 
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  const words = (activity: LessonPlan["activities"][number]) => new Set(normalize([
-    activity.objective,
-    ...(activity.teacherActions || []),
-    ...(activity.studentActions || []),
-    ...(activity.learningProducts || []),
-    activity.expectedAnswer || "",
-  ].join(" ")).split(" ").filter((word) => word.length >= 3));
+  const words = (activity: LessonPlan["activities"][number]) => new Set(
+    normalize([
+      activity.objective,
+      ...(activity.learningProducts || []),
+      ...(activity.teacherActions || []),
+      ...(activity.studentActions || []),
+      activity.expectedAnswer || "",
+    ].join(" "))
+      .split(" ")
+      .filter((word) => word.length >= 3 && !vietnameseClassroomStopWords.has(word)),
+  );
   const duplicates: number[] = [];
   activities.forEach((activity, index) => {
+    if (activityPhaseKey(activity) === "Khởi động") return;
     const current = words(activity);
     if (current.size < 4) return;
     for (let previous = 0; previous < index; previous += 1) {
-      const earlier = words(activities[previous]);
+      if (activityPhaseKey(activities[previous]!) === "Khởi động") continue;
+      const earlier = words(activities[previous]!);
+      if (earlier.size < 4) continue;
       const hits = [...current].filter((word) => earlier.has(word)).length;
-      if (hits / Math.min(current.size, earlier.size || 1) >= 0.72) {
+      const overlap = hits / Math.min(current.size, earlier.size || 1);
+      const union = current.size + earlier.size - hits;
+      const jaccard = union > 0 ? hits / union : 0;
+      if (overlap >= 0.78 && jaccard >= 0.55) {
         duplicates.push(index);
         break;
       }
@@ -562,8 +580,13 @@ export function vietnamesePeriodIssues(
   if (!periodHasRequiredPhases(activities)) {
     issues.push("TV-STRUCT-01: Thiếu đủ 4 pha Khởi động, Khám phá, Luyện tập, Vận dụng.");
   }
-  if (!period.outcomes || !hasVietnameseOutcomeGroup(period.outcomes)) {
-    issues.push("TV-STRUCT-02: Yêu cầu cần đạt Tiếng Việt cần 4–6 mục ngắn bắt đầu bằng động từ đo được, kèm năng lực chung/đặc thù/phẩm chất không lặp máy móc.");
+  const isMultiPeriodSubPeriod = (input.periods || 1) > 1;
+  if (!period.outcomes || !hasVietnameseOutcomeGroup(period.outcomes, isMultiPeriodSubPeriod)) {
+    issues.push(
+      isMultiPeriodSubPeriod
+        ? "TV-STRUCT-02: Yêu cầu cần đạt mỗi tiết Tiếng Việt cần 1–6 mục ngắn bắt đầu bằng động từ đo được, kèm năng lực chung/đặc thù/phẩm chất không lặp máy móc."
+        : "TV-STRUCT-02: Yêu cầu cần đạt Tiếng Việt cần 4–6 mục ngắn bắt đầu bằng động từ đo được, kèm năng lực chung/đặc thù/phẩm chất không lặp máy móc.",
+    );
   }
 
   const totalMinutes = activities.reduce((sum, activity, index) => sum + activityMinutes(activity, index), 0);
@@ -595,7 +618,8 @@ export function vietnamesePeriodIssues(
     if (hasWeaklyPairedActions(activity)) issues.push(`TV-PAIR-02 ${label}: hành động GV/HS chưa ăn khớp.`);
     if (hasTooManyActionPairs(activity, index)) issues.push(`TV-PAIR-03 ${label}: quá nhiều bước so với thời lượng.`);
     if (!activity.learningProducts?.length) issues.push(`TV-PAIR-04 ${label}: thiếu sản phẩm học tập.`);
-    if (productCount > 1 || criteriaCount > 2) issues.push(`TV-LOAD-01 ${label}: mỗi hoạt động chỉ nên có 1 sản phẩm chính và tối đa 2 tiêu chí ngắn.`);
+    const maxProducts = input.enableDigitalCompetency ? 2 : 1;
+    if (productCount > maxProducts || criteriaCount > 2) issues.push(`TV-LOAD-01 ${label}: mỗi hoạt động chỉ nên có ${maxProducts === 2 ? "1 sản phẩm chính (kèm tối đa 1 sản phẩm số)" : "1 sản phẩm chính"} và tối đa 2 tiêu chí ngắn.`);
     if (vietnameseSourceTaskMissingAnswer(activity)) issues.push(`TV-ANS-01 ${label}: Bài tập cần từ/cụm/câu/dấu câu/đồ vật cụ thể nhưng expectedAnswer chưa ghi đủ đáp án kiểm chứng được.`);
   });
 
@@ -622,9 +646,13 @@ export function vietnameseLessonIssues(
   const periods = lesson.periodPlans || [];
   if (periods.length > 1) {
     periods.forEach((pp, idx) => {
+      const periodType = classifyVietnameseLesson(
+        { ...input, lessonTitle: pp.focus || input.lessonTitle },
+        JSON.stringify(pp),
+      ).primaryType || classification.primaryType;
       const blueprintPeriod: VietnamesePeriodBlueprint = {
         periodNumber: idx + 1,
-        lessonType: classification.primaryType,
+        lessonType: periodType,
       };
       const periodIssues = vietnamesePeriodIssues(pp, blueprintPeriod, input);
       for (const issue of periodIssues) {
@@ -651,9 +679,10 @@ export function buildPedagogyAudit(lesson: LessonPlan, input: LessonInput, repai
     lessonType = classification.primaryType;
     classificationConfidence = classification.confidence;
     if (lesson.periodPlans && lesson.periodPlans.length > 1) {
-      // For multi-period, all periods get the primary type for now
-      // (blueprint will assign per-period types in Phase B)
-      periodTypes = lesson.periodPlans.map(() => classification.primaryType);
+      periodTypes = lesson.periodPlans.map((period) =>
+        classifyVietnameseLesson({ ...input, lessonTitle: period.focus || input.lessonTitle }, JSON.stringify(period)).primaryType
+          || classification.primaryType,
+      );
     }
   }
 

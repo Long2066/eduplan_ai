@@ -235,6 +235,177 @@ function subjectPeriodValidation(
   return { issues, findings };
 }
 
+function normalizeCoverageText(value: string) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase()
+    .replace(/\\\(|\\\)|\\\[|\\\]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function expandMentionedFigureNumbers(text: string): number[] {
+  const nums = new Set<number>();
+  const normalized = normalizeCoverageText(text);
+  // Match "hinh 1", "hinh 1, 2, 3, 4", "hinh 6-9", "hinh 6 den 9", "tranh 1, 2"
+  const groupPattern = /(?:hinh|tranh)\s+(\d{1,2}(?:\s*(?:[-–—]|den|,|va|&)\s*\d{1,2})*)/g;
+  for (const match of normalized.matchAll(groupPattern)) {
+    const seq = match[1] || "";
+    const rangePattern = /(\d{1,2})\s*(?:[-–—]|den)\s*(\d{1,2})/g;
+    let matchedRange = false;
+    for (const r of seq.matchAll(rangePattern)) {
+      matchedRange = true;
+      const a = Number(r[1]);
+      const b = Number(r[2]);
+      if (a >= 1 && b >= a && b - a <= 15) {
+        for (let k = a; k <= b; k += 1) nums.add(k);
+      }
+    }
+    if (!matchedRange) {
+      for (const n of seq.matchAll(/\d{1,2}/g)) {
+        const val = Number(n[0]);
+        if (val >= 1 && val <= 30) nums.add(val);
+      }
+    }
+  }
+  return Array.from(nums).sort((a, b) => a - b);
+}
+
+function extractMathPlaceholderEquations(text: string): Array<{ raw: string; nums: string[] }> {
+  const cleaned = String(text || "").replace(/\\\(|\\\)|\\\[|\\\]/g, " ");
+  const results: Array<{ raw: string; nums: string[] }> = [];
+  const pattern = /(?:\?\s*[+\-−–—×÷:]\s*(\d+)\s*=\s*(\d+)|(\d+)\s*[+\-−–—×÷:]\s*\?\s*=\s*(\d+))/g;
+  for (const match of cleaned.matchAll(pattern)) {
+    const n1 = match[1] || match[3];
+    const n2 = match[2] || match[4];
+    if (n1 && n2) {
+      results.push({ raw: match[0].trim(), nums: [n1, n2] });
+    }
+  }
+  return results;
+}
+
+function sourceFactsCoverageFindings(
+  lesson: LessonPlan,
+  blueprint: StagedBlueprintArtifact,
+): PedagogyAuditFinding[] {
+  const sourceFactsObj = objectValue(blueprint.sourceFacts);
+  const rawEvidence = Array.isArray(sourceFactsObj.sourceEvidence) ? sourceFactsObj.sourceEvidence : [];
+  if (!rawEvidence.length) return [];
+
+  const lessonMapObj = objectValue(blueprint.lessonMap);
+  const mapPeriods = Array.isArray(lessonMapObj.periods) ? lessonMapObj.periods.map(objectValue) : [];
+  const sourcePeriodOwner = new Map<string, number>();
+  for (const mp of mapPeriods) {
+    const pNum = positiveInteger(mp.periodNumber, 0);
+    if (!pNum) continue;
+    const srcIds = Array.isArray(mp.sourceIds) ? mp.sourceIds : [];
+    for (const sId of srcIds) {
+      if (typeof sId === "string" && !sourcePeriodOwner.has(sId)) {
+        sourcePeriodOwner.set(sId, pNum);
+      }
+    }
+  }
+
+  const lessonPeriods = lesson.periodPlans?.length
+    ? lesson.periodPlans
+    : [{ periodNumber: 1, focus: lesson.generalInfo.lessonTitle, activities: lesson.activities || [] }];
+
+  const periodTextMap = new Map<number, string>();
+  const periodFigureMap = new Map<number, Set<number>>();
+  for (const period of lessonPeriods) {
+    const rawText = (period.activities || []).map((a) => [
+      a.title,
+      a.objective,
+      ...(a.inputOrMaterials || []),
+      ...(a.teacherActions || []),
+      ...(a.studentActions || []),
+      ...(a.learningProducts || []),
+      a.expectedAnswer || "",
+    ].join(" ")).join(" \n ");
+    periodTextMap.set(period.periodNumber, rawText);
+    periodFigureMap.set(period.periodNumber, new Set(expandMentionedFigureNumbers(rawText)));
+  }
+
+  const findings: PedagogyAuditFinding[] = [];
+  for (const rawItem of rawEvidence) {
+    const item = objectValue(rawItem);
+    if (item.required === false || item.kind === "inference") continue;
+    const srcId = String(item.id || "").trim();
+    const label = String(item.label || "").trim();
+    const text = String(item.text || "").trim();
+    const combined = `${label} ${text}`.trim();
+    if (!srcId || !combined) continue;
+
+    const assignedPeriodNum = sourcePeriodOwner.get(srcId);
+    const targetPeriod = assignedPeriodNum
+      ? lessonPeriods.find((p) => p.periodNumber === assignedPeriodNum)
+      : undefined;
+    const scopeRawText = targetPeriod
+      ? (periodTextMap.get(targetPeriod.periodNumber) || "")
+      : Array.from(periodTextMap.values()).join(" \n ");
+    const scopeNorm = normalizeCoverageText(scopeRawText);
+    const scopeFigures = targetPeriod
+      ? (periodFigureMap.get(targetPeriod.periodNumber) || new Set<number>())
+      : new Set(Array.from(periodFigureMap.values()).flatMap((s) => Array.from(s)));
+
+    // Infer target activity index for repair routing
+    const targetPeriodActivities = targetPeriod?.activities || lessonPeriods[0]?.activities || [];
+    const matchedActIdx = targetPeriodActivities.findIndex((a) =>
+      (a.sourceUnitIds || []).includes(srcId) || (a.sourceTaskIds || []).includes(srcId),
+    );
+    const inferredActIdx = matchedActIdx >= 0
+      ? matchedActIdx
+      : /vận dụng|ghi nhớ|đọc mở rộng/i.test(combined)
+        ? Math.min(3, Math.max(0, targetPeriodActivities.length - 1))
+        : /luyện tập|thực hành|bài\s*[1234]|trắc nghiệm|soạn|sửa lỗi/i.test(combined)
+          ? Math.min(2, Math.max(0, targetPeriodActivities.length - 1))
+          : Math.min(1, Math.max(0, targetPeriodActivities.length - 1));
+    const targetActivityId = targetPeriodActivities[inferredActIdx]?.id;
+    const loc: Partial<PedagogyAuditFinding> = {
+      ...(targetPeriod ? { periodNumber: targetPeriod.periodNumber } : { periodNumber: 1 }),
+      activityIndex: inferredActIdx,
+      ...(targetActivityId ? { activityId: targetActivityId } : {}),
+    };
+
+    // Check 1: Numbered SGK figures (e.g. Hình 1..12)
+    const expectedFigures = expandMentionedFigureNumbers(combined);
+    if (expectedFigures.length > 0) {
+      const missingFigures = expectedFigures.filter((num) => !scopeFigures.has(num));
+      if (missingFigures.length > 0) {
+        findings.push(structuralFinding(
+          "SRC-COVERAGE-01",
+          `${targetPeriod ? `Tiết ${targetPeriod.periodNumber}` : "Giáo án"} bỏ sót hình SGK bắt buộc (${missingFigures.map((n) => `Hình ${n}`).join(", ")}) từ dữ kiện "${label || srcId}".`,
+          true,
+          loc,
+        ));
+      }
+    }
+
+    // Check 2: Math placeholder sub-equations (e.g. "? - 18 = 42", "14 + ? = 28")
+    if (blueprint.subjectKind === "math") {
+      const expectedEquations = extractMathPlaceholderEquations(combined);
+      const missingEqs = expectedEquations.filter(({ nums }) => {
+        const pairPattern = new RegExp(`\\b${nums[0]}\\b[\\s\\S]{0,30}\\b${nums[1]}\\b|\\b${nums[1]}\\b[\\s\\S]{0,30}\\b${nums[0]}\\b`);
+        return !pairPattern.test(scopeNorm);
+      });
+      if (missingEqs.length > 0) {
+        findings.push(structuralFinding(
+          "SRC-COVERAGE-01",
+          `${targetPeriod ? `Tiết ${targetPeriod.periodNumber}` : "Giáo án"} bỏ sót phép tính SGK bắt buộc (${missingEqs.map((e) => e.raw).join("; ")}) từ dữ kiện "${label || srcId}".`,
+          true,
+          loc,
+        ));
+      }
+    }
+  }
+
+  return findings;
+}
+
 function dedupeFindings(findings: PedagogyAuditFinding[]) {
   const seen = new Set<string>();
   return findings.filter((finding) => {
@@ -300,6 +471,7 @@ export function validateStagedLesson(
   const coreFindings = dedupeFindings([
     ...structuralFindings(lesson, input),
     ...lockedTitleFindings(lesson, blueprint),
+    ...sourceFactsCoverageFindings(lesson, blueprint),
     ...(baseAudit.findings || []),
     ...coverageFindings,
   ]);

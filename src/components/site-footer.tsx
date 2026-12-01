@@ -15,9 +15,6 @@ export function SiteFooter() {
           <div className="site-footer-identity">
             <div className="flex items-center gap-2">
               <strong>EduPlan AI</strong>
-              <span className="inline-flex items-center rounded-md bg-blue-50 px-1.5 py-0.5 text-[11px] font-bold text-blue-700 ring-1 ring-inset ring-blue-700/15">
-                {APP_VERSION}
-              </span>
             </div>
             <span>SOẠN GIÁO ÁN THÔNG MINH</span>
             <p>Tạo kế hoạch bài dạy theo Công văn 2345 bằng AI, nhanh và dễ chỉnh sửa.</p>

@@ -108,7 +108,7 @@ export function GenerationProgressCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.15em] text-brand-600 shadow-sm">
-              Quy trình nhiều bước ({job.pipelineVersion || "staged"})
+              Quy trình soạn nhiều bước
             </span>
             <span className="text-xs font-bold text-slate-700">{stageName}</span>
             {periodIndex ? (

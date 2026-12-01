@@ -45,11 +45,16 @@ import {
 } from "@/lib/subject-prompts";
 import { classifyVietnameseLesson } from "@/lib/vietnamese-pedagogy";
 import { classifyNaturalSocialLesson } from "@/lib/natural-social-pedagogy";
+import {
+  buildTeacherGuidePeriodAllocationHint,
+  buildTeacherGuidePromptSection,
+} from "@/lib/teacher-guide-mapping";
 import type {
   LessonInput,
   LessonOutcomes,
   LessonPlan,
   VietnameseLessonClassification,
+  VietnameseLessonType,
   NaturalSocialClassification,
 } from "@/types/lesson";
 
@@ -84,11 +89,16 @@ export async function generateStagedSourceFacts(
   const promptContext = sourceTruthPromptContext(sourceTruth, ocrText);
 
   const prompt = `Bạn là chuyên gia sư phạm tiểu học.
-Nhiệm vụ: Trích xuất và khóa dữ kiện nguồn SGK/OCR ${promptTitleHint}.
-Lưu ý:
+Nhiệm vụ: Trích xuất và khóa ĐẦY ĐỦ 100% dữ kiện nguồn SGK/OCR ${promptTitleHint}.
+Lưu ý BẮT BUỘC:
 - KHÔNG soạn giáo án hay hoạt động chi tiết ở bước này.
 - Nếu tên bài chưa được khóa sẵn, hãy trích xuất đúng tiêu đề bài học từ trang SGK/OCR (ví dụ: "Bài 24. Tính chất giao hoán và kết hợp của phép cộng") vào trường "lessonTitle"; tuyệt đối không đặt tên chung chung như "Bài học Toán".
-- Trích xuất danh sách nguồn: các bài tập, nhiệm vụ đọc/viết/tính/quan sát (sourceEvidence) và gán ID dạng "src-1", "src-2",...
+- CHẶN LẪN BÀI Ở TRANG RÌA: Chỉ trích xuất các mục, bài tập, hình ảnh, câu hỏi thuộc ĐÚNG bài học mục tiêu (tính từ tiêu đề bài học cho đến trước tiêu đề bài học kế tiếp). Nếu ảnh đầu hoặc ảnh cuối có dính phần kết của bài trước hoặc phần mở đầu của bài sau, TUYỆT ĐỐI bỏ qua, không đưa vào sourceEvidence.
+- TRÍCH XUẤT CHI TIẾT 100% KHÔNG BỎ SÓT: Liệt kê từng đơn vị nguồn SGK vào sourceEvidence với ID "src-1", "src-2",... kèm ĐẦY ĐỦ nguyên văn mọi chi tiết quan trọng trong trường "text":
+  + Với Toán: từng mục Khám phá (kèm số liệu, bài toán mẫu, quy tắc), từng Bài tập/Hoạt động/Luyện tập ghi ĐỦ mọi ý nhỏ (a, b, c...), từng phép tính, từng cột của bảng (ghi rõ cột nào là CỘT MẪU đã điền sẵn và liệt kê đủ từng cột có dấu ? cần tìm), từng câu trắc nghiệm kèm ĐỦ các đáp án A, B, C, D, từng bài toán có lời văn.
+  + Với TN&XH: mục Khởi động, TỪNG Hình đánh số (Hình 1, Hình 2... kèm nội dung từ dòng [Mô tả Hình ...] trong OCR), từng câu hỏi, từng bảng điều tra/thực hành (ghi rõ tên các cột và dòng mẫu), từng tình huống đóng vai/vận dụng và Khung ghi nhớ cuối bài.
+  + Với Tiếng Việt: mục Khởi động, nguyên văn văn bản/bài thơ và nguyên văn mục giải nghĩa Từ ngữ (không tự chế nghĩa khác SGK), TỪNG câu hỏi đọc hiểu (1, 2, 3, 4...), yêu cầu Học thuộc lòng, mục Viết (chữ hoa, tên riêng, câu ca dao/ứng dụng, chú thích), TỪNG bài tập Luyện tập (kèm mô tả tranh, bảng, cột A–B), TỪNG bài tập Luyện viết đoạn (kèm nội dung mẫu và phương tiện thực hiện) và mục Đọc mở rộng/Vận dụng.
+- Đặt "allowReuse": false cho các bài tập/nhiệm vụ độc lập; chỉ đặt "allowReuse": true cho văn bản đọc chính hoặc hình tham chiếu chung thật sự cần dùng ở nhiều tiết.
 - Ghi nhận đầy đủ số trang nếu có trong OCR.
 - Nếu không có OCR, dựa trên form người dùng và kiến thức chuẩn CTGDPT 2018 để suy luận dữ kiện cốt lõi, đánh dấu kind="inference".
 ${pedagogyProfileGuidance(input)}
@@ -170,16 +180,27 @@ export async function generateStagedOutcomes(
   const { input, sourceFacts, strategy } = options;
   const identity = sourceFacts.identity;
   const digitalBlock = digitalCompetencyInstruction(input);
+  const teacherGuideBlock = buildTeacherGuidePromptSection(input);
+  const hasStudentDevices = Array.isArray(input.facilities)
+    && input.facilities.some((f) => /máy tính bảng|tablet|máy tính học sinh|phòng tin|thiết bị học sinh|điện thoại/i.test(f));
+  const vietnameseOutcomeRule = sourceFacts.subjectKind === "vietnamese"
+    ? `\n- ĐẶC THÙ TIẾNG VIỆT: "knowledgeAndSkills" gồm 4–6 câu ngắn gọn, mỗi câu BẮT ĐẦU bằng một động từ đo được trong nhóm: Đọc, Hiểu, Tìm, Xác định, Sắp xếp, Nêu, Lựa chọn, Đặt câu, Viết, Tự sửa. CẤM dùng cụm máy móc ("thực hiện được qua", "sử dụng kiến thức đặc thù") và CẤM lỗi dấu câu ".:".`
+    : "";
+  const digitalFacilityNote = input.enableDigitalCompetency && !hasStudentDevices
+    ? `\n- LƯU Ý CƠ SỞ VẬT CHẤT CHO NĂNG LỰC SỐ: Lớp chỉ có ${Array.isArray(input.facilities) ? input.facilities.join(", ") : "thiết bị phổ thông"}, không có máy tính bảng riêng cho từng HS; viết mục tiêu Năng lực số thực tế (HS đại diện/theo cặp thao tác ngắn trên máy tính GV kết nối máy chiếu/TV dưới sự hướng dẫn của GV hoặc đối chiếu sản phẩm số đơn giản), không giả định mỗi HS có thiết bị cá nhân.`
+    : "";
   const prompt = `Soạn MỤC I. YÊU CẦU CẦN ĐẠT cho bài học: "${identity.lessonTitle}".
 Môn: ${input.subject}, Khối lớp: ${input.grade}, Số tiết: ${identity.periods}, Bộ sách: ${bookContext(input)}.
 Bám sát Chương trình GDPT 2018 và dữ kiện nguồn đã khóa:
 ${JSON.stringify(sourceFacts.facts.sourceEvidence)}
+${teacherGuideBlock}
 ${digitalBlock}
 
 Yêu cầu:
 1. Đầy đủ: Năng lực đặc thù, Năng lực chung, Phẩm chất, Kiến thức và kĩ năng${input.enableDigitalCompetency ? ", Năng lực số (digitalCompetencies)" : ""}.
-2. BẮT BUỘC: Mỗi YCCĐ cụ thể phải có một mục trong objectiveMetadata với id duy nhất cố định: "obj-1", "obj-2",...${input.enableDigitalCompetency ? ' (bao gồm cả mục tiêu thuộc category "digitalCompetencies")' : ""}
-3. Các ID này sẽ được khóa chặt và làm gốc neo cho toàn bộ các pha dạy học sau.
+2. Mọi YCCĐ (kể cả Năng lực chung và Phẩm chất) phải dùng động từ hành vi quan sát, đánh giá được (đọc, viết, nêu, trả lời, xác định, tính, giải, quan sát, mô tả, so sánh, phân loại, thực hiện, trao đổi, chia sẻ, hợp tác, vận dụng, tự sửa...); KHÔNG viết câu chung chung.${vietnameseOutcomeRule}${digitalFacilityNote}
+3. BẮT BUỘC: Mỗi YCCĐ cụ thể phải có một mục trong objectiveMetadata với id duy nhất cố định: "obj-1", "obj-2",...${input.enableDigitalCompetency ? ' (bao gồm cả mục tiêu thuộc category "digitalCompetencies")' : ""}
+4. Các ID này sẽ được khóa chặt và làm gốc neo cho toàn bộ các pha dạy học sau.
 
 Trả về duy nhất JSON:
 {
@@ -280,8 +301,12 @@ export async function generateStagedLessonMap(
     ? `\nPHẢN HỒI CẦN SỬA ĐỔI TỪ LẦN TRƯỚC:\n${options.feedback}\nBẮT BUỘC: Sửa triệt để các lỗi trên, phân bổ đủ mọi YCCĐ còn thiếu vào đúng các tiết phù hợp. Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.`
     : "";
 
+  const teacherGuideBlock = buildTeacherGuidePromptSection(input);
+  const periodAllocationHint = input.useTeacherGuide ? "" : buildTeacherGuidePeriodAllocationHint(input);
   const prompt = `Lập BẢN ĐỒ TIẾN TRÌNH BÀI HỌC (Lesson Map) cho: "${identity.lessonTitle}".
-Tổng số tiết: ${identity.periods}.
+Tổng số tiết: ${identity.periods}. Thời lượng mỗi tiết: ${identity.duration} phút.
+${teacherGuideBlock || periodAllocationHint}
+
 Dữ kiện nguồn đã khóa:
 ${JSON.stringify(sourceFacts.facts.sourceEvidence)}
 Yêu cầu cần đạt đã khóa:
@@ -289,11 +314,12 @@ ${JSON.stringify(outcomes.outcomes.objectiveMetadata.map((o) => ({ id: o.id, sta
 
 Nhiệm vụ:
 - BẮT BUỘC: Phân bổ TẤT CẢ 100% objectiveId ("obj-1",...) trong Yêu cầu cần đạt đã khóa vào các tiết (từ tiết 1 đến ${identity.periods}). Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào (kể cả Phẩm chất (qualities) và năng lực chung).
-- Mỗi tiết phải có trọng tâm, continuityIn, continuityOut.
-- Phân bổ sourceIds đã có ("src-1",...) cho từng tiết.
+- BẮT BUỘC: Phân bổ 100% dữ kiện nguồn bắt buộc (required=true) trong sourceEvidence vào ĐÚNG tiết theo đúng trình tự trang SGK & SGV. Mỗi bài tập/hoạt động độc lập chỉ gán cho ĐÚNG 1 tiết duy nhất (allowReuse=false) để KHÔNG dạy trước bài của tiết sau và KHÔNG lặp lại bài đã giải ở tiết trước.
+- Mỗi tiết phải có trọng tâm rõ ràng, continuityIn, continuityOut.
+- Phân bổ sourceIds đã có ("src-1",...) đầy đủ và chính xác cho từng tiết trong periods[].sourceIds.
 - BẮT BUỘC thiết lập kế hoạch liên kết mạch bài học (continuityPlan):
-  + "sourceUnits": Lập danh sách các đơn vị nguồn tương ứng với sourceEvidence đã khóa. Mỗi đơn vị có "unitId" khớp chính xác với "src-..." đã có, "label", "required" (true/false), "allowReuse" (true/false), "preferredPeriodNumber" (1..${identity.periods}).
-  + "clusters": Gom nhóm các sourceUnits theo mạch học tập. Mỗi cụm có "clusterId" (ví dụ "cluster-1"), "label", "sourceUnitIds" (bắt buộc là mảng string các unitId, không được để trống), "periodNumber" (1..${identity.periods}), "estimatedMinutes" (khoảng 10-25 phút, tổng trong tiết không vượt ${identity.duration} phút).${feedbackInstruction}
+  + "sourceUnits": Lập danh sách các đơn vị nguồn tương ứng với sourceEvidence đã khóa. Mỗi đơn vị có "unitId" khớp chính xác với "src-..." đã có, "label", "required" (true/false), "allowReuse" (false với bài tập/nhiệm vụ độc lập; chỉ true với văn bản/hình tham chiếu chung), "preferredPeriodNumber" (1..${identity.periods}).
+  + "clusters": Gom nhóm các sourceUnits theo mạch học tập. Mỗi cụm có "clusterId" (ví dụ "cluster-1"), "label", "sourceUnitIds" (bắt buộc là mảng string các unitId, không được để trống), "periodNumber" (1..${identity.periods}), "estimatedMinutes" (khoảng 8-22 phút, tổng trong tiết không vượt ${identity.duration} phút).${feedbackInstruction}
 
 Trả về duy nhất JSON:
 {
@@ -382,14 +408,17 @@ Trả về duy nhất JSON:
   const existingUnitIds = new Set(parsed.continuityPlan.sourceUnits.map((u) => u.unitId));
   for (const [srcIdx, src] of (sourceFacts.facts.sourceEvidence || []).entries()) {
     if (src?.id && !existingUnitIds.has(src.id)) {
+      const assignedPeriod = parsed.periods.find((p) => (p.sourceIds || []).includes(src.id))?.periodNumber
+        || parsed.sourceAllocation?.find((a) => a.sourceId === src.id)?.periodNumber
+        || ((srcIdx % identity.periods) + 1);
       parsed.continuityPlan.sourceUnits.push({
         unitId: src.id,
         label: src.label || src.id,
         kind: src.kind || "task",
         page: src.page || undefined,
         required: src.required !== false,
-        allowReuse: src.allowReuse === true || identity.periods > 1,
-        preferredPeriodNumber: (srcIdx % identity.periods) + 1,
+        allowReuse: src.allowReuse === true,
+        preferredPeriodNumber: assignedPeriod,
       });
       existingUnitIds.add(src.id);
     }
@@ -422,12 +451,20 @@ Trả về duy nhất JSON:
         sourceUnitIds: [unit.unitId],
         periodNumber: targetPeriod,
         mustStayTogether: true,
-        estimatedMinutes: 12,
+        estimatedMinutes: 10,
       });
       clusteredUnits.set(unit.unitId, 1);
-    } else if (count > 1 || identity.periods > 1) {
+    } else if (count > 1) {
       unit.allowReuse = true;
     }
+  }
+  // Sync period.sourceIds with clusters so no required unit allocated to a period is invisible to period-blueprint
+  for (const period of parsed.periods) {
+    const clusterUnitsForPeriod = parsed.continuityPlan.clusters
+      .filter((c) => c.periodNumber === period.periodNumber)
+      .flatMap((c) => c.sourceUnitIds || []);
+    period.sourceIds = Array.from(new Set([...(period.sourceIds || []), ...clusterUnitsForPeriod]))
+      .filter((id) => validSrcSet.has(id));
   }
 
   const artifact: StagedLessonMapArtifact = {
@@ -457,33 +494,84 @@ export async function generateStagedPeriodBlueprint(
   const allocatedObjs = outcomes.outcomes.objectiveMetadata.filter((o) => (periodMap.objectiveIds || []).includes(o.id));
   const allocatedClusters = (lessonMap.lessonMap.continuityPlan?.clusters || [])
     .filter((c) => c.periodNumber === periodNumber);
+  const periodSourceIdSet = new Set<string>([
+    ...(periodMap.sourceIds || []),
+    ...allocatedClusters.flatMap((c) => c.sourceUnitIds || []),
+  ]);
+  const allocatedSourceDetails = (sourceFacts.facts.sourceEvidence || [])
+    .filter((s) => periodSourceIdSet.has(s.id))
+    .map((s) => ({ id: s.id, kind: s.kind, label: s.label, text: s.text, page: s.page, required: s.required }));
+  const otherPeriodSourceSummary = (sourceFacts.facts.sourceEvidence || [])
+    .filter((s) => !periodSourceIdSet.has(s.id))
+    .map((s) => {
+      const ownerPeriod = lessonMap.lessonMap.periods.find((p) => (p.sourceIds || []).includes(s.id))?.periodNumber;
+      return { id: s.id, label: s.label, periodNumber: ownerPeriod || null };
+    });
+
   const feedbackInstruction = options.feedback
     ? `\nPHẢN HỒI CẦN SỬA ĐỔI TỪ LẦN TRƯỚC:\n${options.feedback}\nBẮT BUỘC: Sửa triệt để các lỗi trên, phân bổ đủ mọi mục tiêu của tiết vào các pha tương ứng. Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.`
     : "";
 
+  const validVietnameseLessonTypes: VietnameseLessonType[] = [
+    "phonics",
+    "reading",
+    "handwriting",
+    "spelling",
+    "composition",
+    "language-knowledge",
+    "speaking-listening",
+    "mixed",
+  ];
   const defaultLessonType = sourceFacts.subjectKind === "vietnamese"
-    ? ((sourceFacts.classification as VietnameseLessonClassification)?.primaryType || "phonics")
+    ? (classifyVietnameseLesson(
+        { ...input, lessonTitle: periodMap.focus || input.lessonTitle },
+        allocatedSourceDetails.map((s) => `${s.label} ${s.text}`).join(" "),
+      ).primaryType || (sourceFacts.classification as VietnameseLessonClassification)?.primaryType || "reading")
     : sourceFacts.subjectKind === "natural-social"
       ? ((sourceFacts.classification as NaturalSocialClassification)?.primaryType || "mixed")
       : "standard";
 
+  const targetPeriodMinutes = sourceFacts.subjectKind === "natural-social" && Number(identity.duration) === 35
+    ? 33
+    : Math.max(20, Number(identity.duration) || 35);
+  const lessonTypeSchemaValue = sourceFacts.subjectKind === "vietnamese"
+    ? `"phonics"|"reading"|"handwriting"|"spelling"|"composition"|"language-knowledge"|"speaking-listening"|"mixed"`
+    : `"${defaultLessonType}"`;
+  const vietnameseLessonTypeInstruction = sourceFacts.subjectKind === "vietnamese"
+    ? `\n- ĐẶC THÙ TIẾNG VIỆT: Chọn ĐÚNG "lessonType" cho riêng tiết ${periodNumber} (ví dụ: Đọc hiểu -> "reading"; Ôn chữ hoa/Tập viết -> "handwriting"; Nghe-viết/Chính tả -> "spelling"; Luyện tập từ ngữ/câu/LTVC -> "language-knowledge"; Luyện viết đoạn/Soạn tin nhắn -> "composition"; Nói và nghe -> "speaking-listening"; kết hợp 2 mạch -> "mixed"). KHÔNG gán mặc định "reading" cho tiết Luyện từ và câu hay tiết Viết đoạn.`
+    : "";
+  const teacherGuideHint = buildTeacherGuidePeriodAllocationHint(input);
+
   const prompt = `Lập BLUEPRINT CHI TIẾT 4 PHA CHO TIẾT ${periodNumber}/${identity.periods} bài "${identity.lessonTitle}".
 Trọng tâm tiết: ${periodMap.focus}.
+${teacherGuideHint}
+
 YCCĐ phân bổ cho tiết này (kèm nội dung chi tiết):
 ${JSON.stringify(allocatedObjs.map((o) => ({ id: o.id, statement: o.statement, category: o.category })))}
-Dữ kiện nguồn phân bổ: ${JSON.stringify(periodMap.sourceIds)}.
-Cụm học tập phân bổ cho tiết này: ${JSON.stringify(allocatedClusters.map((c) => ({ id: c.clusterId, label: c.label, sourceUnitIds: c.sourceUnitIds })))}.
 
+DỮ KIỆN NGUỒN SGK PHÂN BỔ CHO TIẾT NÀY (BẮT BUỘC BÁM NGUYÊN VĂN & TRIỂN KHAI 100%):
+${JSON.stringify(allocatedSourceDetails)}
+
+Cụm học tập phân bổ cho tiết này:
+${JSON.stringify(allocatedClusters.map((c) => ({ id: c.clusterId, label: c.label, sourceUnitIds: c.sourceUnitIds })))}
+
+${otherPeriodSourceSummary.length ? `DỮ KIỆN THUỘC TIẾT KHÁC (TUYỆT ĐỐI KHÔNG DẠY TRƯỚC HOẶC ĐƯA VÀO TIẾT ${periodNumber}):\n${JSON.stringify(otherPeriodSourceSummary)}\n` : ""}
 Yêu cầu:
 - Thiết kế khung gọn gàng cho 4 pha bắt buộc: warmup, explore, practice, apply.
 - BẮT BUỘC: hợp objectiveIds của 4 pha phải bao phủ 100% mọi YCCĐ của tiết này (${JSON.stringify(periodMap.objectiveIds)}). Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.
-- Với mỗi pha, xác định: activityId (p${periodNumber}-warmup, p${periodNumber}-explore, p${periodNumber}-practice, p${periodNumber}-apply), title, durationMinutes (tổng 4 pha xấp xỉ ${identity.duration} phút), objectiveIds liên quan, sourceIds, sourceUnitIds, sourceClusterIds, handoffToNext.${feedbackInstruction}
+- BẮT BUỘC PHÂN CHIA RẠCH RÒI DỮ KIỆN NGUỒN:
+  + Hợp sourceIds của 4 pha PHẢI bao phủ 100% các dữ kiện bắt buộc của tiết này (${JSON.stringify(allocatedSourceDetails.filter((s) => s.required !== false).map((s) => s.id))}).
+  + KHÔNG đưa bài tập/quy tắc/kiến thức chính của Khám phá vào Khởi động (warmup chỉ dùng nguồn khởi động hoặc tình huống mở đầu ngắn, KHÔNG làm lộ đáp án hay chốt quy tắc trước).
+  + KHÔNG lặp lại cùng một bài tập hoặc tình huống SGK ở cả Luyện tập và Vận dụng; mỗi mục SGK giao dứt điểm cho pha phù hợp nhất.
+  + TUYỆT ĐỐI KHÔNG lấy nội dung thuộc tiết khác đưa vào Vận dụng hay bất kỳ pha nào của tiết ${periodNumber}.
+  + Mọi giải nghĩa từ ngữ, số liệu, câu hỏi trong blueprint phải bám NGUYÊN VĂN nội dung trong DỮ KIỆN NGUỒN SGK ở trên, không tự suy đoán sai nghĩa.${vietnameseLessonTypeInstruction}
+- Với mỗi pha, xác định: activityId (p${periodNumber}-warmup, p${periodNumber}-explore, p${periodNumber}-practice, p${periodNumber}-apply), title, durationMinutes (tổng đúng ${targetPeriodMinutes} phút${targetPeriodMinutes < Number(identity.duration || 35) ? `, chừa ${Number(identity.duration || 35) - targetPeriodMinutes} phút dự phòng chuyển hoạt động` : ""}), objectiveIds liên quan, sourceIds, sourceUnitIds, sourceClusterIds, handoffToNext.${feedbackInstruction}
 
 Trả về duy nhất JSON:
 {
   "periodNumber": ${periodNumber},
   "focus": "${periodMap.focus}",
-  "lessonType": "${defaultLessonType}",
+  "lessonType": ${lessonTypeSchemaValue},
   "objectiveIds": ${JSON.stringify(periodMap.objectiveIds)},
   "targetKnowledge": string,
   "continuityIn": string,
@@ -512,6 +600,12 @@ Trả về duy nhất JSON:
   ]);
   const parsed = extractAiJsonValue<StagedCompactPeriodBlueprint>(res.content);
   parsed.periodNumber = periodNumber;
+  if (sourceFacts.subjectKind === "vietnamese") {
+    const rawType = String(parsed.lessonType || "").trim() as VietnameseLessonType;
+    parsed.lessonType = validVietnameseLessonTypes.includes(rawType) ? rawType : defaultLessonType;
+  } else if (!parsed.lessonType) {
+    parsed.lessonType = defaultLessonType;
+  }
   const expectedPeriodObjIds = (periodMap.objectiveIds || []).filter((id) =>
     outcomes.outcomes.objectiveMetadata.some((o) => o.id === id),
   );
@@ -519,12 +613,9 @@ Trả về duy nhất JSON:
   parsed.objectiveIds = [...expectedPeriodObjIds];
 
   const rawPhases = Array.isArray(parsed.phases) ? parsed.phases : [];
-  const defaultMinutes: Record<StagedPhaseName, number> = {
-    warmup: 5,
-    explore: 13,
-    practice: 12,
-    apply: 5,
-  };
+  const defaultMinutes: Record<StagedPhaseName, number> = targetPeriodMinutes === 33
+    ? { warmup: 4, explore: 13, practice: 11, apply: 5 }
+    : { warmup: 5, explore: 13, practice: 12, apply: 5 };
   const phaseCovered = new Set<string>();
   parsed.phases = STAGED_PHASES.map((phaseName, idx) => {
     const existing = rawPhases.find((p) => p?.phase === phaseName) || rawPhases[idx];
@@ -536,13 +627,23 @@ Trả về duy nhất JSON:
         ? [expectedPeriodObjIds[idx % expectedPeriodObjIds.length]]
         : [];
     finalPhaseObjs.forEach((id) => phaseCovered.add(id));
+    // Keep only sourceIds belonging to this period (prevents cross-period leakage right in blueprint)
+    const rawPhaseSrcIds = Array.isArray(existing?.sourceIds) ? existing.sourceIds : [];
+    const rawPhaseUnitIds = Array.isArray(existing?.sourceUnitIds) ? existing.sourceUnitIds : [];
+    const scopedSrcIds = periodSourceIdSet.size > 0
+      ? rawPhaseSrcIds.filter((id) => typeof id === "string" && periodSourceIdSet.has(id))
+      : rawPhaseSrcIds;
+    const scopedUnitIds = periodSourceIdSet.size > 0
+      ? rawPhaseUnitIds.filter((id) => typeof id === "string" && periodSourceIdSet.has(id))
+      : rawPhaseUnitIds;
+    const mergedPhaseSrcIds = Array.from(new Set([...scopedSrcIds, ...scopedUnitIds]));
     return {
       phase: phaseName,
       activityId: stagedActivityId(periodNumber, phaseName),
       title: existing?.title?.trim() || STAGED_PHASE_LABELS[phaseName],
       objectiveIds: finalPhaseObjs,
-      sourceIds: Array.isArray(existing?.sourceIds) ? existing.sourceIds : [],
-      sourceUnitIds: Array.isArray(existing?.sourceUnitIds) ? existing.sourceUnitIds : [],
+      sourceIds: mergedPhaseSrcIds,
+      sourceUnitIds: mergedPhaseSrcIds,
       sourceClusterIds: Array.isArray(existing?.sourceClusterIds) ? existing.sourceClusterIds : [],
       durationMinutes: (existing?.durationMinutes && existing.durationMinutes > 0)
         ? existing.durationMinutes
@@ -559,8 +660,7 @@ Trả về duy nhất JSON:
       parsed.phases[2].objectiveIds.push(objId);
     }
   }
-  // Ensure the 4 phase durations sum to exact identity.duration (e.g. 35 minutes)
-  const targetPeriodMinutes = Math.max(20, Number(identity.duration) || 35);
+  // Ensure the 4 phase durations sum to exact targetPeriodMinutes (33 for TN&XH 35-min periods, else identity.duration)
   const currentTotalMinutes = parsed.phases.reduce((sum, ph) => sum + (Number(ph.durationMinutes) || 0), 0);
   if (currentTotalMinutes !== targetPeriodMinutes && parsed.phases.length === 4) {
     let delta = targetPeriodMinutes - currentTotalMinutes;
@@ -574,19 +674,21 @@ Trả về duy nhất JSON:
     }
   }
   const periodClusterIds = allocatedClusters.map((c) => c.clusterId).filter(Boolean);
-  const periodUnitIds = Array.from(new Set([
-    ...(periodMap.sourceIds || []),
-    ...allocatedClusters.flatMap((c) => c.sourceUnitIds || []),
-  ])).filter(Boolean);
+  const periodUnitIds = Array.from(periodSourceIdSet).filter(Boolean);
   if (parsed.phases.length >= 3) {
     const hasAnyCluster = parsed.phases.some((ph) => ph.sourceClusterIds?.length > 0);
     if (!hasAnyCluster && periodClusterIds.length > 0) {
       parsed.phases[1].sourceClusterIds = [...periodClusterIds];
     }
-    const hasAnyUnit = parsed.phases.some((ph) => ph.sourceUnitIds?.length > 0 || ph.sourceIds?.length > 0);
-    if (!hasAnyUnit && periodUnitIds.length > 0) {
-      parsed.phases[1].sourceUnitIds = [...periodUnitIds];
-      parsed.phases[1].sourceIds = [...periodUnitIds];
+    // Guarantee every single period source unit is assigned to at least one phase (default explore/practice)
+    const coveredUnitIds = new Set(parsed.phases.flatMap((ph) => [...(ph.sourceIds || []), ...(ph.sourceUnitIds || [])]));
+    const missingUnits = periodUnitIds.filter((id) => !coveredUnitIds.has(id));
+    for (const missingId of missingUnits) {
+      const srcItem = allocatedSourceDetails.find((s) => s.id === missingId);
+      const isPracticeOrApply = srcItem && /luyện tập|thực hành|bài\s*[234]|vận dụng|ghi nhớ|đọc mở rộng|soạn|sửa lỗi/i.test(`${srcItem.label} ${srcItem.text}`);
+      const targetPhaseIdx = isPracticeOrApply ? 2 : 1;
+      parsed.phases[targetPhaseIdx].sourceIds = Array.from(new Set([...parsed.phases[targetPhaseIdx].sourceIds, missingId]));
+      parsed.phases[targetPhaseIdx].sourceUnitIds = Array.from(new Set([...parsed.phases[targetPhaseIdx].sourceUnitIds, missingId]));
     }
   }
   const artifact: StagedPeriodBlueprintArtifact = {

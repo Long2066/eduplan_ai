@@ -10,7 +10,7 @@ import {
   recordGenerationCall,
   remainingGenerationMs,
 } from "@/lib/generation/runtime";
-import type { AiGenerationResult, AiStageStrategy } from "@/lib/model-strategy";
+import { getCachedAiGatewaySettings, type AiGenerationResult, type AiStageStrategy } from "@/lib/model-strategy";
 import {
   buildOpenAiResponsesJsonRequest,
   describeOpenAiResponsesEmptyOutput,
@@ -125,6 +125,92 @@ export function normalizeOpenAiFetchError(
   return message;
 }
 
+async function readChatCompletionResponse(response: Response): Promise<{
+  status?: string;
+  error?: unknown;
+  choices?: Array<{ message?: { content?: string; refusal?: unknown }; finish_reason?: string }>;
+  usage?: Record<string, unknown>;
+}> {
+  const contentType = response.headers?.get?.("content-type")?.toLowerCase() || "";
+  if (!contentType.includes("text/event-stream") || !response.body) {
+    return (await response.json()) as {
+      status?: string;
+      error?: unknown;
+      choices?: Array<{ message?: { content?: string; refusal?: unknown }; finish_reason?: string }>;
+      usage?: Record<string, unknown>;
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let finishReason: string | undefined;
+  let refusal: unknown;
+  let usage: Record<string, unknown> | undefined;
+  let streamError: unknown;
+
+  let sawDone = false;
+
+  const processLine = (rawLine: string) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const payload = trimmed.slice(5).trim();
+    if (!payload) return;
+    if (payload === "[DONE]") {
+      sawDone = true;
+      return;
+    }
+    try {
+      const chunk = JSON.parse(payload) as {
+        error?: unknown;
+        usage?: Record<string, unknown>;
+        choices?: Array<{
+          delta?: { content?: string; refusal?: unknown };
+          message?: { content?: string; refusal?: unknown };
+          finish_reason?: string | null;
+        }>;
+      };
+      if (chunk.error) streamError = chunk.error;
+      if (chunk.usage && typeof chunk.usage === "object") usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (choice?.delta?.content) content += choice.delta.content;
+      else if (choice?.message?.content && !content) content += choice.message.content;
+      if (choice?.delta?.refusal) refusal = choice.delta.refusal;
+      else if (choice?.message?.refusal) refusal = choice.message.refusal;
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+    } catch {
+      // Ignore partial or non-JSON SSE keepalive comments/chunks
+    }
+  };
+
+  while (!sawDone) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      processLine(line);
+      if (sawDone) break;
+    }
+  }
+  if (sawDone) {
+    await reader.cancel().catch(() => undefined);
+  } else if (buffer.trim()) {
+    processLine(buffer);
+  }
+
+  return {
+    ...(streamError ? { error: streamError } : {}),
+    choices: [{
+      message: { content, ...(refusal ? { refusal } : {}) },
+      finish_reason: finishReason || (content ? "stop" : undefined),
+    }],
+    ...(usage ? { usage } : {}),
+  };
+}
+
 export async function fetchAiJsonContent(
   strategy: AiStageStrategy,
   messages: OpenAiJsonMessage[],
@@ -156,7 +242,7 @@ export async function fetchAiJsonContent(
       ? process.env.OPENROUTER_API_KEY
       : selected.provider === "gateway"
         ? (selected.gatewayApiKey || process.env.NINEROUTER_API_KEY || "sk-30291fde1e5baa54-rmony8-33298b25")
-        : process.env.OPENAI_API_KEY;
+        : (getCachedAiGatewaySettings().openaiApiKey || process.env.OPENAI_API_KEY);
     if (!apiKey) {
       throw new Error(selected.provider === "openrouter"
         ? "Thiếu OPENROUTER_API_KEY trong file .env."
@@ -181,11 +267,12 @@ export async function fetchAiJsonContent(
       const openRouterTokens = selected.provider === "openrouter"
         ? Math.min(openRouterMaxTokens(selected.stage), maxOutputTokens || 16_000)
         : undefined;
+      const useGatewayStream = selected.provider === "gateway";
       const requestBody = useResponsesApi
         ? buildOpenAiResponsesJsonRequest(selected, messages)
         : {
             model: selected.model,
-            stream: false,
+            stream: useGatewayStream,
             response_format: { type: "json_object" },
             ...(selected.provider === "openrouter" ? {
               max_tokens: openRouterTokens,
@@ -227,11 +314,13 @@ export async function fetchAiJsonContent(
           signal: abortSignalForRequest(controller),
         });
         if (response.ok) {
-          const data = (await response.json()) as {
-            status?: string;
-            choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
-            usage?: Record<string, unknown>;
-          };
+          const data = useResponsesApi
+            ? ((await response.json()) as {
+                status?: string;
+                choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+                usage?: Record<string, unknown>;
+              })
+            : await readChatCompletionResponse(response);
           const completionError = policy?.singleAttempt
             ? aiResponseCompletionError(data, useResponsesApi, selected.maxOutputTokens)
             : null;

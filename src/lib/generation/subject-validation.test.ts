@@ -327,4 +327,56 @@ describe("staged subject validation", () => {
     }));
     expect(result.route).toBe("repair");
   });
+
+  it("emits repairable SRC-COVERAGE-01 when required SGK figures or math placeholder sub-equations are omitted", () => {
+    const tnxhInput = lessonInput("Tự nhiên và Xã hội");
+    const tnxhLesson = lesson("Tự nhiên và Xã hội");
+    tnxhLesson.periodPlans![1].activities[1].teacherActions = ["GV cho HS đóng vai tình huống Hình 10."];
+    tnxhLesson.activities = tnxhLesson.periodPlans!.flatMap((p) => p.activities);
+
+    const tnxhBp: StagedBlueprintArtifact = {
+      ...blueprint("natural-social", { periods: [{ periodNumber: 1, lessonType: "family" }, { periodNumber: 2, lessonType: "family" }] }),
+      sourceFacts: {
+        sourceEvidence: [
+          { id: "src-h69", kind: "visual", label: "HĐ 3: Quan sát Hình 6, 7, 8, 9", text: "Quan sát Hình 6, 7, 8, 9 về cách ứng xử khi xảy ra cháy.", required: true },
+        ],
+      },
+      lessonMap: {
+        periods: [
+          { periodNumber: 1, sourceIds: [] },
+          { periodNumber: 2, sourceIds: ["src-h69"] },
+        ],
+      },
+    };
+    const tnxhResult = validateStagedLesson(tnxhInput, assembly("natural-social", tnxhLesson), tnxhBp);
+    expect(tnxhResult.findings).toContainEqual(expect.objectContaining({
+      code: "SRC-COVERAGE-01",
+      periodNumber: 2,
+      autoFixable: true,
+    }));
+
+    const mathInput = lessonInput("Toán");
+    const mathLesson = lesson("Toán");
+    mathLesson.periodPlans![1].activities[2].teacherActions = ["GV giao bài 1a: ? - 20 = 40 và ? - 12 = 25."];
+    mathLesson.activities = mathLesson.periodPlans!.flatMap((p) => p.activities);
+    const mathBp: StagedBlueprintArtifact = {
+      ...blueprint("math", { periods: [] }),
+      sourceFacts: {
+        sourceEvidence: [
+          { id: "src-hd1a", kind: "task", label: "Hoạt động 1a", text: "Tìm số bị trừ: ? - 20 = 40; ? - 12 = 25; ? - 18 = 42.", required: true },
+        ],
+      },
+      lessonMap: {
+        periods: [
+          { periodNumber: 1, sourceIds: [] },
+          { periodNumber: 2, sourceIds: ["src-hd1a"] },
+        ],
+      },
+    };
+    const mathResult = validateStagedLesson(mathInput, assembly("math", mathLesson), mathBp);
+    const mathMissing = mathResult.findings.find((f) => f.code === "SRC-COVERAGE-01");
+    expect(mathMissing).toBeDefined();
+    expect(mathMissing?.message).toContain("? - 18 = 42");
+    expect(mathResult.route).toBe("repair");
+  });
 });

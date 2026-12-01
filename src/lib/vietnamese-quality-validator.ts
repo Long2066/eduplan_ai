@@ -112,11 +112,11 @@ const typeRequirements: Record<Exclude<VietnameseLessonType, "mixed">, Requireme
     { pattern: /sửa lỗi|ghi nhớ.{0,30}(quy tắc|từ khó)|sổ tay/i, description: "sửa lỗi cá nhân và ghi nhớ" },
   ],
   composition: [
-    { pattern: /phân tích.{0,30}(đề|yêu cầu)|đọc đề|xác định yêu cầu/i, description: "phân tích yêu cầu đề" },
-    { pattern: /tìm ý|lập (dàn ý|ý)|sơ đồ ý|sắp xếp ý/i, description: "tìm và sắp xếp ý" },
-    { pattern: /viết (bản nháp|nháp|đoạn|bài|thư|đơn)/i, description: "viết nháp hoặc viết đoạn/bài" },
-    { pattern: /đọc (lại|soát)|chỉnh sửa|sửa bài|góp ý|đánh giá đồng đẳng/i, description: "đọc soát và chỉnh sửa" },
-    { pattern: /chia sẻ.{0,30}(bài|đoạn|sản phẩm)|đọc bài.{0,20}(trước lớp|cho bạn)|trưng bày/i, description: "chia sẻ sản phẩm viết" },
+    { pattern: /phân tích.{0,30}(đề|yêu cầu|tình huống)|đọc đề|xác định yêu cầu|chọn.{0,20}tình huống|so sánh.{0,20}tin nhắn/i, description: "phân tích yêu cầu đề" },
+    { pattern: /tìm ý|lập (dàn ý|ý)|sơ đồ ý|sắp xếp ý|trình tự/i, description: "tìm và sắp xếp ý" },
+    { pattern: /viết (bản nháp|nháp|đoạn|bài|thư|đơn|tin nhắn|lời nhắn|cá nhân)|soạn tin nhắn/i, description: "viết nháp hoặc viết đoạn/bài" },
+    { pattern: /đọc (lại|soát)|chỉnh sửa|sửa bài|sửa lỗi|góp ý|đánh giá đồng đẳng/i, description: "đọc soát và chỉnh sửa" },
+    { pattern: /chia sẻ.{0,30}(bài|đoạn|sản phẩm|tin nhắn)|đọc (?:bài|tin nhắn).{0,20}(trước lớp|cho bạn|đã sửa)|trưng bày|trình bày/i, description: "chia sẻ sản phẩm viết" },
   ],
   "language-knowledge": [
     { pattern: /ngữ liệu|ví dụ|đoạn (văn|trích)|câu (mẫu|ví dụ)|quan sát.{0,30}(từ|câu)/i, description: "khám phá ngữ liệu cụ thể" },
@@ -136,11 +136,11 @@ const typeRequirements: Record<Exclude<VietnameseLessonType, "mixed">, Requireme
 
 const productSignals: Record<Exclude<VietnameseLessonType, "mixed">, RegExp> = {
   phonics: /tiếng|từ|chữ|câu nói/i,
-  reading: /đọc đúng|phần đọc|câu trả lời|chi tiết|ý chính|cảm nhận/i,
-  handwriting: /chữ viết|bài viết|dòng chữ|tư thế/i,
+  reading: /đọc đúng|phần đọc|lượt đọc|học thuộc|câu trả lời|chi tiết|ý chính|cảm nhận/i,
+  handwriting: /chữ viết|chữ hoa|chữ thường|bài viết|dòng chữ|bảng con|vở tập viết|tên riêng|tư thế/i,
   spelling: /bài chính tả|bài viết|bài tập phân biệt|từ khó|lỗi/i,
-  composition: /dàn ý|sơ đồ ý|đoạn|bài viết|bản chỉnh sửa/i,
-  "language-knowledge": /bài tập|câu|đoạn|bảng phân loại|sơ đồ từ/i,
+  composition: /dàn ý|sơ đồ ý|đoạn|bài viết|bản chỉnh sửa|tin nhắn|lời nhắn|bưu thiếp|thời gian biểu|nội quy|thông báo/i,
+  "language-knowledge": /bài tập|câu|đoạn|bảng phân loại|sơ đồ từ|từ ngữ/i,
   "speaking-listening": /phần trình bày|bài nói|câu hỏi|phản hồi|phiếu (tự|đánh giá)/i,
 };
 
@@ -176,8 +176,8 @@ const unrelatedSignals: Record<Exclude<VietnameseLessonType, "mixed">, RegExp[]>
 
 const outcomeGroups = ["generalCompetencies", "specificCompetencies", "qualities", "knowledgeAndSkills", "digitalCompetencies"] as const;
 
-const measurableOutcomeVerbPattern = /^(?:Đọc|Hiểu|Tìm|Xác định|Sắp xếp|Nêu|Lựa chọn|Đặt câu|Viết|Tự sửa)\b/iu;
-const measurableOutcomeVerbExamples = "Đọc/Hiểu/Tìm/Xác định/Sắp xếp/Nêu/Lựa chọn/Đặt câu/Viết/Tự sửa";
+const measurableOutcomeVerbPattern = /^(?:Đọc|Hiểu|Tìm|Xác định|Sắp xếp|Nêu|Lựa chọn|Đặt câu|Viết|Tự sửa|So sánh|Phân biệt|Phân loại|Kể|Nói|Nghe|Ghép|Học thuộc|Trả lời|Tạo|Chia sẻ|Trình bày|Nhận diện|Nhận xét|Hoàn thành|Ghi nhớ|Chép)\b/iu;
+const measurableOutcomeVerbExamples = "Đọc/Hiểu/Tìm/Xác định/So sánh/Sắp xếp/Nêu/Lựa chọn/Đặt câu/Viết/Tự sửa";
 const mechanicalOutcomePattern = /thực hiện được qua|sử dụng kiến thức,?\s*kĩ năng đặc thù|sử dụng kiến thức đặc thù|kiến thức đặc thù|nội dung học tập đặc thù|được hình thành qua|qua các hoạt động|thông qua hoạt động|\.\s*:/i;
 const repeatedMechanicalPhrasePattern = /thực hiện được qua|sử dụng kiến thức,?\s*kĩ năng đặc thù|sử dụng kiến thức đặc thù|kiến thức đặc thù|nội dung học tập đặc thù|hoàn thành nhiệm vụ học tập|được hình thành qua|thông qua hoạt động|phát triển năng lực phẩm chất|đáp ứng yêu cầu cần đạt/i;
 const badDotColonPattern = /\.\s*:/;
@@ -192,7 +192,7 @@ const morningSynonymPattern = /ban mai|sáng sớm|bình minh|sớm mai|rạng s
 const movementSynonymPattern = /khuân|vác|lôi|bê|xách|kéo|đẩy/i;
 const soundSemanticLabelPattern = /(?:từ|nhóm|trường nghĩa|đồng nghĩa).{0,90}(?:âm thanh|tiếng động|tiếng kêu|tiếng vang)|(?:âm thanh|tiếng động|tiếng kêu|tiếng vang).{0,90}(?:từ|nhóm|đồng nghĩa)/i;
 const negatedSoundLabelPattern = /không.{0,30}(?:phải|là|thuộc).{0,50}(?:âm thanh|tiếng động|tiếng kêu|tiếng vang)/i;
-const genericPeriodMaterialPattern = /^(?:sgk|sách giáo khoa|vở|bút|vở ghi|vở bài tập|bảng con|bảng phụ|phiếu học tập|thẻ từ|ảnh sgk|tranh minh họa|máy chiếu|loa)$/i;
+const genericPeriodMaterialPattern = /^(?:sgk|sách giáo khoa|vở|bút|vở ghi|vở bài tập|bảng con|bảng phụ|phiếu học tập|thẻ từ|ảnh sgk|tranh minh họa|máy chiếu|loa|ti vi|máy tính(?: của)? giáo viên|slide(?: trình chiếu| tương tác)?|công cụ số đơn giản.*|bảng tương tác)$/i;
 const genericProductPattern = /^(?:sản phẩm học tập|kết quả hoạt động|nội dung thảo luận|bảng tổng hợp|phiếu học tập|bài làm)$/i;
 const qualityContextTerms = [
   "yêu nước",
@@ -219,10 +219,10 @@ const actionIntentPatterns: Array<{ key: string; pattern: RegExp }> = [
   { key: "observe", pattern: /quan sát|dự đoán/i },
   { key: "read", pattern: /\bđọc|luyện đọc|đọc nối tiếp|đọc thầm|đọc thành tiếng/i },
   { key: "find", pattern: /\btìm|xác định|gạch chân|chỉ ra/i },
-  { key: "answer", pattern: /hỏi|trả lời|nêu|giải thích|lựa chọn/i },
-  { key: "write", pattern: /\bviết|đặt câu|điền|ghi vào|ghi lại/i },
-  { key: "sort", pattern: /sắp xếp|phân loại|xếp nhóm/i },
-  { key: "discuss", pattern: /thảo luận|trao đổi|làm việc nhóm|làm việc cặp/i },
+  { key: "answer", pattern: /hỏi|trả lời|nêu|giải thích|lựa chọn|chọn|nhận xét|góp ý|phản hồi|đóng vai/i },
+  { key: "write", pattern: /\bviết|soạn|nhập|đặt câu|điền|ghi vào|ghi lại/i },
+  { key: "sort", pattern: /sắp xếp|phân loại|xếp nhóm|ghép/i },
+  { key: "discuss", pattern: /thảo luận|trao đổi|làm việc nhóm|làm việc cặp|đóng vai/i },
   { key: "present", pattern: /trình bày|chia sẻ|báo cáo|nói trước lớp|kể lại/i },
   { key: "self-check", pattern: /tự sửa|tự soát|đọc soát|chỉnh sửa|soát lỗi/i },
 ];
@@ -893,8 +893,7 @@ type CriteriaProductKind =
   | "reading-comprehension"
   | "generic";
 
-function criteriaProductKind(activity: LessonActivity): CriteriaProductKind {
-  const text = comparableText(activityText(activity));
+function classifyCriteriaProductKindFromText(text: string): CriteriaProductKind {
   if (/nghe viet|nho viet|chinh ta|doan viet|soat loi/.test(text)) return "spelling";
   if (/ten dia danh|ten rieng|viet hoa ten|dia danh/.test(text)) return "proper-noun";
   if (/(viet|dat|lap).{0,20}cau hoi/.test(text)) return "question-writing";
@@ -902,9 +901,20 @@ function criteriaProductKind(activity: LessonActivity): CriteriaProductKind {
   if (/ch tr|c k|ac at|am van|dien am|dien van|phan biet am|phan biet van/.test(text)) return "phonics";
   if (/3 5 cau|viet.{0,25}[0-9]+ cau|viet doan|lap y/.test(text)) return "composition";
   if (/ke chuyen|ke lai cau chuyen|tranh truyen|noi va nghe/.test(text)) return "storytelling";
-  if (/luyen doc|doc thanh tieng|doc noi tiep|ngat nghi|doc mau|giong doc|toc do doc/.test(text)) return "reading-fluency";
+  if (/luyen doc|doc thanh tieng|doc noi tiep|ngat nghi|doc mau|giong doc|toc do doc|hoc thuoc|doc bai tho|doc bai/.test(text)) return "reading-fluency";
   if (/tra loi|tim chi tiet|y chinh|vi sao|tai sao|doc hieu|cau hoi/.test(text)) return "reading-comprehension";
   return "generic";
+}
+
+function criteriaProductKind(activity: LessonActivity): CriteriaProductKind {
+  const headerAndProduct = comparableText([
+    activity.title,
+    activity.objective,
+    ...(activity.learningProducts || []),
+  ].join(" "));
+  const fromHeader = classifyCriteriaProductKindFromText(headerAndProduct);
+  if (fromHeader !== "generic") return fromHeader;
+  return classifyCriteriaProductKindFromText(comparableText(activityText(activity)));
 }
 
 function criteriaMismatchedToProduct(activity: LessonActivity) {
@@ -1225,10 +1235,11 @@ export function validateVietnameseLesson(lesson: LessonPlan, input: LessonInput)
         ));
       }
       const overload = activityAssessmentOverload(activity);
-      if (overload.productCount > 1 || overload.criteriaCount > 2) {
+      const maxProducts = input.enableDigitalCompetency ? 2 : 1;
+      if (overload.productCount > maxProducts || overload.criteriaCount > 2) {
         findings.push(finding(
           vietnameseQualityRules.overloadedActivityAssessment,
-          `${label}, ${activity.phase || "Hoạt động"} có ${overload.productCount} sản phẩm và ${overload.criteriaCount} tiêu chí; mỗi hoạt động chỉ nên có 1 sản phẩm chính và tối đa 2 tiêu chí ngắn.`,
+          `${label}, ${activity.phase || "Hoạt động"} có ${overload.productCount} sản phẩm và ${overload.criteriaCount} tiêu chí; mỗi hoạt động chỉ nên có ${maxProducts === 2 ? "1 sản phẩm chính (kèm tối đa 1 sản phẩm số)" : "1 sản phẩm chính"} và tối đa 2 tiêu chí ngắn.`,
           location,
         ));
       }
@@ -1335,8 +1346,21 @@ export function validateVietnameseLesson(lesson: LessonPlan, input: LessonInput)
     }
 
     const hometown = input.hometownProvince && input.hometownProvince !== "auto";
-    const hasAssumedLocality = /\b(Hà Nội|Hồ Chí Minh|Sài Gòn|Cần Thơ|Đà Nẵng|Huế|Hải Phòng|Nha Trang|Đà Lạt|Hà Tây|Nghệ An|vùng núi|vùng biển|đồng bằng|sĩ số|học sinh khá|học sinh giỏi|học sinh yếu)\b/i.test(text);
-    if (!hometown && hasAssumedLocality) {
+    const alwaysAssumedClassPattern = /\b(vùng núi|vùng biển|đồng bằng|sĩ số|học sinh khá|học sinh giỏi|học sinh yếu)\b/i;
+    const localityNamePattern = /\b(Hà Nội|Hồ Chí Minh|Sài Gòn|Cần Thơ|Đà Nẵng|Huế|Hải Phòng|Nha Trang|Đà Lạt|Hà Tây|Nghệ An)\b/gi;
+    const sgkProperNounContextPattern = /(?:đông anh|loa thành|thục vương|ga hàng cỏ|tàu thống nhất|chú thích|tên riêng|địa danh|câu ca dao|bài đọc|sgk\s*trang|trong bài)/i;
+    let hasUnbackedLocalityName = false;
+    if (!hometown) {
+      for (const match of text.matchAll(localityNamePattern)) {
+        const idx = match.index ?? 0;
+        const window = text.slice(Math.max(0, idx - 80), Math.min(text.length, idx + 80));
+        if (!sgkProperNounContextPattern.test(window)) {
+          hasUnbackedLocalityName = true;
+          break;
+        }
+      }
+    }
+    if (!hometown && (alwaysAssumedClassPattern.test(text) || hasUnbackedLocalityName)) {
       findings.push(finding(
         vietnameseQualityRules.assumedContext,
         `${label} tự ý chèn đặc điểm địa phương/vùng miền/sĩ số/trình độ học sinh khi chưa được cung cấp.`,
@@ -1363,12 +1387,14 @@ export function validateVietnameseLesson(lesson: LessonPlan, input: LessonInput)
   }
 
   if (lesson.periodPlans?.length) {
+    const isMultiPeriod = lesson.periodPlans.length > 1;
+    const minPeriodOutcomes = isMultiPeriod ? 1 : 4;
     lesson.periodPlans.forEach((p) => {
       const pCount = p.outcomes?.knowledgeAndSkills?.length || 0;
-      if (pCount > 0 && (pCount < 4 || pCount > 6)) {
+      if (pCount > 0 && (pCount < minPeriodOutcomes || pCount > 6)) {
         findings.push(finding(
           vietnameseQualityRules.outcomeCountMismatch,
-          `Tiết ${p.periodNumber}: chỉ xác định 4–6 yêu cầu cần đạt (hiện có ${pCount} yêu cầu).`,
+          `Tiết ${p.periodNumber}: chỉ xác định ${minPeriodOutcomes}–6 yêu cầu cần đạt (hiện có ${pCount} yêu cầu).`,
           { periodNumber: p.periodNumber }
         ));
       }

@@ -231,6 +231,32 @@ describe("vietnameseGradeWorkflows & getVietnameseGradeWorkflow", () => {
     expect(wf?.pedagogicalFocus[0]).toContain("Tách bạch 3 hoạt động trong Khám phá");
   });
 
+  it("phân loại chính xác 4 tiết Bài 2 Tiếng Việt 3 KNTT (Đọc, Tập viết, Luyện từ và câu, Viết tin nhắn)", () => {
+    const p1 = classifyVietnameseLesson(
+      makeInput({ grade: "Lớp 3", lessonTitle: "Đọc bài thơ Về thăm quê: đọc đúng, hiểu từ ngữ, trả lời câu hỏi đọc hiểu và học thuộc lòng." }),
+      "Luyện đọc nối tiếp bài thơ Về thăm quê. Trả lời 4 câu hỏi đọc hiểu.",
+    );
+    expect(p1.primaryType).toBe("reading");
+
+    const p2 = classifyVietnameseLesson(
+      makeInput({ grade: "Lớp 3", lessonTitle: "Viết: ôn chữ viết hoa A, Ă, Â; viết tên riêng Đông Anh và câu ca dao ứng dụng." }),
+      "Quan sát mẫu chữ hoa A, Ă, Â; phân tích nét và viết vào vở.",
+    );
+    expect(p2.primaryType).toBe("handwriting");
+
+    const p3 = classifyVietnameseLesson(
+      makeInput({ grade: "Lớp 3", lessonTitle: "Luyện tập: tìm từ ngữ trong tranh, đặt câu giới thiệu/câu nêu hoạt động và ghép từ ngữ tạo câu." }),
+      "Tìm từ ngữ chỉ người, con vật, hoạt động trong tranh. Đặt câu giới thiệu, câu nêu hoạt động. Ghép từ ngữ ở cột A với cột B.",
+    );
+    expect(p3.primaryType).toBe("language-knowledge");
+
+    const p4 = classifyVietnameseLesson(
+      makeInput({ grade: "Lớp 3", lessonTitle: "Viết tin nhắn: so sánh mẫu, soạn tin nhắn, đọc soát sửa lỗi; đọc mở rộng." }),
+      "So sánh hai tin nhắn mẫu. Soạn tin nhắn theo tình huống. Đọc soát sửa lỗi.",
+    );
+    expect(p4.primaryType).toBe("composition");
+  });
+
   it("lớp 4 bài đọc trả về workflow 7 bước đọc lớp 4", () => {
     const input = makeInput({ grade: "Lớp 4", lessonTitle: "Bài đọc: Nghệ sĩ Trống", periods: 2 });
     const classification = classifyVietnameseLesson(input, "Đọc diễn cảm. Tìm hiểu bài.");

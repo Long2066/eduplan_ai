@@ -37,6 +37,7 @@ const RESCUE_REPAIR_PREFIXES = [
   "NSXH-QUALITY-",
   "TV-COVERAGE-",
   "TV-QUALITY-",
+  "SRC-COVERAGE-",
 ] as const;
 
 function isRescueRepairFinding(finding: PedagogyAuditFinding) {

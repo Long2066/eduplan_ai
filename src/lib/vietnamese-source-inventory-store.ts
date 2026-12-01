@@ -14,7 +14,7 @@ import type { LessonInput, UploadedAsset, VietnameseSourceInventory } from "@/ty
 
 const OCR_CACHE_COLLECTION = "lessonOcrCache";
 const VIETNAMESE_SOURCE_COLLECTION = "vietnameseSourceInventories";
-const OCR_CACHE_SCHEMA_VERSION = 1;
+export const OCR_CACHE_SCHEMA_VERSION = 2;
 
 type OcrCacheRecord = {
   schemaVersion: number;
@@ -55,6 +55,7 @@ export async function readCachedOcrText(assetHash: string): Promise<string | nul
   const snapshot = await ref.get();
   if (!snapshot.exists) return null;
   const data = snapshot.data() as Partial<OcrCacheRecord> | undefined;
+  if (Number(data?.schemaVersion || 0) < OCR_CACHE_SCHEMA_VERSION) return null;
   const text = typeof data?.text === "string" ? data.text.trim() : "";
   if (!text) return null;
   await ref.set({ lastUsedAt: new Date() }, { merge: true }).catch(() => undefined);

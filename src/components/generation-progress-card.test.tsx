@@ -53,7 +53,7 @@ describe("GenerationProgressCard", () => {
     expect(markup).toContain("Soạn chi tiết hoạt động từng tiết");
     expect(markup).toContain("Tiết 2/3");
     expect(markup).toContain("Luyện tập");
-    expect(markup).toContain("Quy trình nhiều bước (staged-v2)");
+    expect(markup).toContain("Quy trình soạn nhiều bước");
     expect(markup).toContain("Tiếp tục tiến trình");
   });
 

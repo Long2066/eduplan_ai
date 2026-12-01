@@ -293,6 +293,17 @@ export default function Home() {
       : "Đã tạo và lưu giáo án vào lịch sử trong 7 ngày.");
   }
 
+  async function resolveFirebaseIdToken(): Promise<string | undefined> {
+    const auth = getFirebaseClientAuth();
+    if (!auth.currentUser && typeof auth.authStateReady === "function") {
+      await Promise.race([
+        auth.authStateReady().catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+    }
+    return auth.currentUser?.getIdToken();
+  }
+
   async function handleResumeStagedGeneration(jobId: string) {
     if (!user || generationRunnerRef.current) return;
     const controller = new AbortController();
@@ -301,7 +312,7 @@ export default function Home() {
     setGenerationError("");
 
     try {
-      const token = await getFirebaseClientAuth().currentUser?.getIdToken();
+      const token = await resolveFirebaseIdToken();
       if (!token) throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
       const result = await resumeStagedGeneration({
         jobId,
@@ -329,7 +340,7 @@ export default function Home() {
     generationRunnerRef.current?.abort();
     generationRunnerRef.current = null;
     try {
-      const token = await getFirebaseClientAuth().currentUser?.getIdToken();
+      const token = await resolveFirebaseIdToken();
       if (!token) throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
       const cancelled = await cancelStagedGenerationJobClient(generationJob.id, {
         authToken: token,
@@ -436,8 +447,7 @@ export default function Home() {
     let stagedController: AbortController | null = null;
 
     try {
-      const auth = getFirebaseClientAuth();
-      const token = await auth.currentUser?.getIdToken();
+      const token = await resolveFirebaseIdToken();
       if (!token) throw new Error("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
       const requestId = typeof crypto !== "undefined" && "randomUUID" in crypto
         ? crypto.randomUUID()

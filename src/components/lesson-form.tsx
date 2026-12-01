@@ -339,6 +339,23 @@ export function LessonForm({ input, errors, isGenerating, generationUsageLabel, 
                       </span>
                     )}
                   </button>
+
+                  <label className="mt-3 flex cursor-pointer items-start gap-2.5 rounded-xl border border-brand-100 bg-white/80 p-3 text-left transition-colors hover:bg-white">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(input.useTeacherGuide)}
+                      onChange={(e) => onChange({ ...input, useTeacherGuide: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="block text-xs font-bold text-slate-800">
+                        Tự động tham khảo Sách giáo viên (SGV)
+                      </span>
+                      <span className="mt-0.5 block text-[11px] leading-relaxed text-slate-500">
+                        Tự động đối chiếu mục tiêu &amp; phương pháp từ SGV tương ứng với bài đã chọn; vẫn giữ sáng tạo tổ chức hoạt động theo cấu hình nâng cao.
+                      </span>
+                    </div>
+                  </label>
                 </div>
               </div>
             ) : (

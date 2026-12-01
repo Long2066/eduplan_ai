@@ -65,8 +65,17 @@ describe("validateLessonQuality", () => {
     expect(codes(lesson({}, { knowledgeAndSkills: ["Hoàn thành yêu cầu học tập trọng tâm."] }))).toContain("LQ-OUTCOME-01");
   });
 
-  it("cảnh báo mục tiêu không quan sát được", () => {
+  it("cảnh báo mục tiêu không quan sát được nhưng chấp nhận hành vi phẩm chất cụ thể", () => {
     expect(codes(lesson({}, { qualities: ["Có ý thức chăm chỉ và trách nhiệm."] }))).toContain("LQ-OUTCOME-02");
+    expect(
+      codes(
+        lesson({}, {
+          qualities: [
+            "Nhân ái: Thể hiện sự quan tâm, hỗ trợ bạn trong hoạt động thực hành thoát hiểm; nhắc bạn giữ an toàn khi sử dụng lửa, điện.",
+          ],
+        }),
+      ),
+    ).not.toContain("LQ-OUTCOME-02");
   });
 
   it("phát hiện câu hoạt động rỗng", () => {

@@ -1,4 +1,4 @@
-export type SelectOrAuto = "auto" | string;
+﻿export type SelectOrAuto = "auto" | string;
 export type LessonStyle = "Cơ bản" | "Dạy thật trên lớp" | "Sáng tạo, sinh động";
 export type LessonValidationStatus = "passed" | "needs_adjustment";
 
@@ -19,6 +19,7 @@ export type LessonInput = {
   specialRequest: string;
   allowAiInference: boolean;
   enableDigitalCompetency: boolean;
+  useTeacherGuide?: boolean;
   uploadedAssets: UploadedAsset[];
 };
 

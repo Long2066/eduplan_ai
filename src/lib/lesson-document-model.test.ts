@@ -96,4 +96,20 @@ describe("activityDocumentBlock", () => {
     expect(block.products).toContain("Bài làm vở của học sinh");
     expect(block.products).toContain("công cụ số");
   });
+
+  it("không cắt ngang giữa cặp delimiter LaTeX \\(...\\) khi rút gọn Sản phẩm/đánh giá", () => {
+    const activity = {
+      ...verboseActivity(),
+      learningProducts: [
+        "Học sinh gọi đúng tên số bị trừ, số trừ, hiệu và xác định thành phần chưa biết trong các phép tính đơn giản ở đầu tiết học rồi ghi chép lại cẩn thận vào bảng con",
+      ],
+      successCriteria: [
+        "HS gọi đúng dấu (?) trong \\(? - 5 = 3\\) là số bị trừ chưa biết và trong \\(8 - ? = 3\\) là số trừ chưa biết.",
+      ],
+    };
+    const block = activityDocumentBlock(activity, 0, { concise: true });
+    const openCount = (block.products.match(/\\\(/g) || []).length;
+    const closeCount = (block.products.match(/\\\)/g) || []).length;
+    expect(openCount).toBe(closeCount);
+  });
 });

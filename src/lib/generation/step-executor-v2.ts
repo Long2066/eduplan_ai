@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { finalizeStagedLesson, type StagedFinalArtifact } from "@/lib/generation/final-validation";
 import {
+  findMultipleChoiceMismatch,
   findSimpleArithmeticMismatch,
   normalizeMathContentDeep,
 } from "@/lib/math-content";
@@ -1377,6 +1378,16 @@ function phaseForFinding(finalArtifact: StagedFinalArtifact, periodNumber?: numb
   return typeof activityIndex === "number" && activityIndex >= 0 ? phaseFromActivityIndex(activityIndex) : undefined;
 }
 
+function defaultPhaseForPeriodLevelFinding(code: string): StagedPhaseName | undefined {
+  if (/^(?:TV-HAND-01|TV-HAND-02|TV-READ-01|TV-READ-02|TV-PHON-01|TV-PHON-02|TV-LANG-01|TV-LANG-02|TV-WRITE-01|TV-SPEAK-01|TV-SPEAK-02|SRC-COVERAGE-01|MATH-QUALITY-01|NSXH-QUALITY-01)$/.test(code)) {
+    return "explore";
+  }
+  if (/^(?:TV-HAND-03|TV-PHON-03|TV-WRITE-02|TV-SPELL-02|TV-SPELL-03|TV-LANG-03)$/.test(code)) {
+    return "practice";
+  }
+  return undefined;
+}
+
 function finalRepairIssues(finalArtifact: StagedFinalArtifact): StagedSectionIssue[] {
   return dedupeRepairIssues((finalArtifact.findings || [])
     .filter((finding) => finding.severity === "error" && finding.autoFixable === true && finding.periodNumber)
@@ -1387,7 +1398,8 @@ function finalRepairIssues(finalArtifact: StagedFinalArtifact): StagedSectionIss
       periodNumber: finding.periodNumber,
       phase: typeof finding.activityIndex === "number"
         ? phaseFromActivityIndex(finding.activityIndex)
-        : phaseForFinding(finalArtifact, finding.periodNumber, finding.activityId),
+        : phaseForFinding(finalArtifact, finding.periodNumber, finding.activityId)
+          || defaultPhaseForPeriodLevelFinding(finding.code),
       activityId: finding.activityId,
     })));
 }
@@ -1419,6 +1431,17 @@ function arithmeticIssueForActivity(
         activityId: activity.id,
       };
     }
+  }
+  const mcMismatch = findMultipleChoiceMismatch(fields.join(" "));
+  if (mcMismatch) {
+    return {
+      code: "MATH-QUALITY-13",
+      message: `Đáp án trắc nghiệm chọn ${mcMismatch.chosenLetter} (${mcMismatch.chosenValue}) không khớp kết quả ${mcMismatch.computedValue}; phải sửa thành đáp án ${mcMismatch.expectedLetter}.`,
+      path: "lesson",
+      periodNumber,
+      phase,
+      activityId: activity.id,
+    };
   }
   return null;
 }

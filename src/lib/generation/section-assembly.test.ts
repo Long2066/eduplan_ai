@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { assembleStagedSections } from "./section-assembly";
+import { balanceAndNormalizePhaseActivity } from "./phase-generation";
 import {
   STAGED_PHASES,
   stagedActivityId,
@@ -557,6 +558,75 @@ describe("assembleStagedSections", () => {
     expect(result.assembly).toBeDefined();
     expect(result.assembly.lesson.outcomes.objectiveMetadata?.[0].evidence).toBeDefined();
     expect(result.assembly.lesson.outcomes.objectiveMetadata?.[0].evidence.activityIds.length).toBeGreaterThan(0);
+  });
+
+  it("rescues misplaced studentActions emitted inside teacherActions (both raw empty studentActions and already-merged fallback studentActions)", () => {
+    // Case 1: Raw LLM omitted studentActions and appended "- HS ..." lines into teacherActions
+    const rawGlitch = balanceAndNormalizePhaseActivity(
+      {
+        id: "p1-explore",
+        phase: "Khám phá",
+        title: "Đọc bài thơ",
+        objective: "Đọc đúng bài thơ và hiểu từ ngữ.",
+        durationMinutes: 12,
+        teacherActions: [
+          "- GV chiếu bài thơ và đọc mẫu.",
+          "- GV hướng dẫn luyện đọc từ khó: nhễ nhại, chập chờn.",
+          "- GV giải nghĩa từ chập chờn theo SGK.",
+          "- HS mở SGK và theo dõi GV đọc mẫu.",
+          "- HS đọc nối tiếp từ khó nhễ nhại, chập chờn.",
+          "- HS nhắc lại nghĩa từ chập chờn: ở trạng thái nửa ngủ nửa thức.",
+        ],
+        studentActions: [],
+        learningProducts: ["Lượt đọc bài thơ và câu trả lời nghĩa từ."],
+        successCriteria: ["Đọc đúng tiếng và nêu đúng nghĩa từ chập chờn."],
+      },
+      "explore",
+      "vietnamese",
+    );
+    expect(rawGlitch.teacherActions).toHaveLength(3);
+    expect(rawGlitch.studentActions).toHaveLength(3);
+    expect(rawGlitch.teacherActions.every((s) => s.startsWith("- GV"))).toBe(true);
+    expect(rawGlitch.studentActions.every((s) => s.startsWith("- HS"))).toBe(true);
+    expect(rawGlitch.studentActions.join(" ")).toContain("nửa ngủ nửa thức");
+    expect(rawGlitch.studentActions.join(" ")).not.toContain("suy nghĩ, vận dụng dữ kiện bài học");
+
+    // Case 2: Previously merged artifact where teacherActions holds 4 GV + 2 multi-line HS and studentActions holds only generic fallbacks
+    const mergedGlitch = balanceAndNormalizePhaseActivity(
+      {
+        id: "p1-explore",
+        phase: "Khám phá",
+        title: "Đọc bài thơ",
+        objective: "Đọc đúng bài thơ và hiểu từ ngữ.",
+        durationMinutes: 12,
+        teacherActions: [
+          "- GV chiếu bài thơ và đọc mẫu.\n+ GV hỏi nhan đề.",
+          "- GV hướng dẫn luyện đọc từ khó.",
+          "- GV tổ chức đọc nối tiếp và giải nghĩa chập chờn.",
+          "- GV nhận xét và chuyển ý.",
+          "- HS mở SGK theo dõi.\n+ HS trả lời nhan đề Về thăm quê.\n- HS đọc từ khó nhễ nhại.",
+          "- HS đọc nối tiếp bốn khổ thơ.\n+ HS trả lời: chập chờn là ở trạng thái nửa ngủ nửa thức.\n- HS tự đối chiếu và chuyển sang đọc hiểu.",
+        ],
+        studentActions: [
+          "+ HS suy nghĩ, vận dụng dữ kiện bài học để nêu câu trả lời và giải thích cách làm trước lớp.",
+          "+ HS suy nghĩ, vận dụng dữ kiện bài học để nêu câu trả lời và giải thích cách làm trước lớp.",
+          "- HS lắng nghe nhận xét của GV, ghi nhớ kiến thức trọng tâm và tự đối chiếu, kiểm tra lại bài làm.",
+          "- HS lắng nghe nhận xét của GV, ghi nhớ kiến thức trọng tâm và tự đối chiếu, kiểm tra lại bài làm.",
+          "- HS quan sát hình ảnh/ngữ liệu, xác định các dữ kiện chính và nêu nhận xét theo yêu cầu của GV.",
+          "- HS quan sát hướng dẫn của GV, thực hiện yêu cầu học tập và ghi kết quả/trình bày sản phẩm.",
+        ],
+        learningProducts: ["Lượt đọc bài thơ."],
+        successCriteria: ["Đọc đúng tiếng."],
+      },
+      "explore",
+      "vietnamese",
+    );
+    expect(mergedGlitch.teacherActions).toHaveLength(4);
+    expect(mergedGlitch.studentActions).toHaveLength(4);
+    expect(mergedGlitch.teacherActions.every((s) => s.startsWith("- GV"))).toBe(true);
+    expect(mergedGlitch.studentActions.every((s) => s.startsWith("- HS"))).toBe(true);
+    expect(mergedGlitch.studentActions.join(" ")).toContain("nửa ngủ nửa thức");
+    expect(mergedGlitch.studentActions.join(" ")).not.toContain("suy nghĩ, vận dụng dữ kiện bài học");
   });
 });
 

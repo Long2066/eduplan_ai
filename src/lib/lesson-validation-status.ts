@@ -1,7 +1,8 @@
 import type { LessonPlan, LessonValidationStatus, PedagogyAuditFinding } from "@/types/lesson";
 
 export const LESSON_PASSED_LABEL = "Đạt chuẩn";
-export const LESSON_NEEDS_ADJUSTMENT_LABEL = "Giáo án cần điều chỉnh lại theo nhu cầu trước khi dạy thật";
+export const LESSON_NEEDS_ADJUSTMENT_LABEL =
+  "Lưu ý: Giáo án do AI hỗ trợ tạo lập, vui lòng đối chiếu bám sát SGK (không tự ý thêm ngữ liệu ngoài bài) và điều chỉnh phù hợp trước khi dạy thật.";
 
 export function lessonValidationStatusLabel(status: LessonValidationStatus | undefined) {
   return status === "needs_adjustment" ? LESSON_NEEDS_ADJUSTMENT_LABEL : LESSON_PASSED_LABEL;

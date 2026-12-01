@@ -145,6 +145,21 @@ describe("validateMathLesson", () => {
     expect(codes(plan)).toContain("MATH-QUALITY-13");
   });
 
+  it("reports MATH-QUALITY-13 when multiple-choice letter contradicts the computed value", () => {
+    const plan = lesson({
+      activities: [
+        activity({
+          teacherActions: ["GV chiếu câu trắc nghiệm: Biết số trừ là 36, hiệu là 25. Số bị trừ là: A. 51; B. 11; C. 61."],
+          studentActions: ["HS chọn A vì số bị trừ là \\(25 + 36 = 61\\)."],
+          expectedAnswer: "Chọn A (61).",
+        }),
+      ],
+    });
+    const findings = validateMathLesson(plan, input).filter((f) => f.code === "MATH-QUALITY-13");
+    expect(findings.length).toBeGreaterThan(0);
+    expect(findings[0]!.message).toContain("đáp án đúng phải là C");
+  });
+
   it("does not report MATH-QUALITY-13 on valid multi-term addition like 4 + 4 + 4 = 12", () => {
     const plan = lesson({ activities: [activity({ studentActions: ["HS tính \\(4 + 4 + 4 = 12\\)."], expectedAnswer: "12" })] });
     expect(codes(plan)).not.toContain("MATH-QUALITY-13");

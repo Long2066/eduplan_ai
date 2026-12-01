@@ -66,12 +66,43 @@ function firstClean(value: unknown) {
   return safeStringArray(value).map(clean).find(Boolean) || "";
 }
 
+function safeMathCutIndex(text: string, rawCut: number): number {
+  let cut = Math.min(text.length, Math.max(0, rawCut));
+  const slice = text.slice(0, cut);
+  const lastInlineOpen = slice.lastIndexOf(String.raw`\(`);
+  const lastInlineClose = slice.lastIndexOf(String.raw`\)`);
+  if (lastInlineOpen > lastInlineClose) {
+    const matchingClose = text.indexOf(String.raw`\)`, lastInlineOpen + 2);
+    if (matchingClose >= 0 && matchingClose + 2 <= cut + 32) {
+      cut = matchingClose + 2;
+    } else {
+      cut = lastInlineOpen;
+    }
+  }
+  const slice2 = text.slice(0, cut);
+  const lastDisplayOpen = slice2.lastIndexOf(String.raw`\[`);
+  const lastDisplayClose = slice2.lastIndexOf(String.raw`\]`);
+  if (lastDisplayOpen > lastDisplayClose) {
+    const matchingClose = text.indexOf(String.raw`\]`, lastDisplayOpen + 2);
+    if (matchingClose >= 0 && matchingClose + 2 <= cut + 40) {
+      cut = matchingClose + 2;
+    } else {
+      cut = lastDisplayOpen;
+    }
+  }
+  return cut;
+}
+
 function compactText(value: string, maxLength = 180) {
   const text = clean(value);
   if (text.length <= maxLength) return text;
   const sentenceEnd = text.search(/[.!?](\s|$)/);
-  if (sentenceEnd >= 60 && sentenceEnd + 1 <= maxLength) return text.slice(0, sentenceEnd + 1).trim();
-  return `${text.slice(0, maxLength - 1).trim().replace(/[;,:\-–—]+$/, "")}…`;
+  if (sentenceEnd >= 60 && sentenceEnd + 1 <= maxLength) {
+    const safeSentenceCut = safeMathCutIndex(text, sentenceEnd + 1);
+    if (safeSentenceCut >= 40) return text.slice(0, safeSentenceCut).trim();
+  }
+  const cut = safeMathCutIndex(text, maxLength - 1);
+  return `${text.slice(0, cut).trim().replace(/[;,:\-–—]+$/, "")}…`;
 }
 
 function compactProducts(activity: LessonActivity) {

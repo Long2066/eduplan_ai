@@ -1,5 +1,5 @@
 import { activityPhaseKey } from "@/lib/lesson-format";
-import { findSimpleArithmeticMismatch, validateMathContent } from "@/lib/math-content";
+import { findMultipleChoiceMismatch, findSimpleArithmeticMismatch, validateMathContent } from "@/lib/math-content";
 import type { LessonActivity, LessonInput, LessonPlan, PedagogyAuditFinding, PedagogyAuditSourceEvidence } from "@/types/lesson";
 
 type MathRule = { code: string; severity: PedagogyAuditFinding["severity"]; autoFixable: boolean };
@@ -28,14 +28,14 @@ export const mathQualityRules = {
 const visualPattern = /sơ đồ|tóm tắt|bảng|hình vẽ|que tính|mô hình|thẻ số|thẻ dữ kiện|trục số|phần bằng nhau|vật thật|khối lập phương|đồng hồ|thước|biểu đồ/i;
 const concreteMathPattern = /\\\([^)]*(?:\d|[a-z])[+\-×÷=*<>\\][^)]*\\\)|\\\[[^\]]*(?:\d|[a-z])[+\-×÷=*<>\\][^\]]*\\\]|\d+\s*(?:[+×÷=<>]|[−–—-])\s*\d+|(?:S|P|V|C|A)\s*=|công thức\s*[:：]|đáp (?:số|án)\s*[:：]|dữ kiện\s*[:：]|bài toán\s*[:：]|hình (?:vuông|chữ nhật|tam giác|tròn|khối|lập phương|hộp chữ nhật|trụ|cầu).{0,60}\d|(?:bảng số liệu|thu thập|ghi chép|phân loại|kiểm đếm|biểu đồ|khả năng|xác suất|đo|độ dài|khối lượng|dung tích|thời gian|nhiệt độ|diện tích|chu vi|thể tích|góc|cạnh|đỉnh|tâm|bán kính|đường kính)[\s\S]{0,160}\d|\d+\s*(?:lần|bạn|cái|chiếc|quyển|quả|con|viên|hình|nhóm|loại|ô|cm|mm|dm|m|km|g|kg|yến|tạ|tấn|ml|l|lít|giây|phút|giờ|ngày|tuần|tháng|năm|đồng|°C)\b/iu;
 const relationPattern = /dữ kiện|đề bài cho|yêu cầu tìm|câu hỏi cần tìm|quan hệ|lớn hơn|bé hơn|nhiều hơn|ít hơn|gấp|kém|tổng|hiệu|tỉ số|số phần|vì sao|lý do chọn|chọn phép tính/i;
-const checkPattern = /kiểm tra ngược|thử lại|đối chiếu.{0,35}(dữ kiện|đề bài|kết quả)|thay.{0,20}(kết quả|đáp số).{0,20}(vào|lại)|ước lượng|hợp lý/i;
+const checkPattern = /kiểm tra ngược|kiểm tra lại|kiểm tra(?:\s+bằng|\s+xem|\s+kết quả|\s*[:：])|phép(?:\s+tính)?\s+kiểm tra|thử lại|đối chiếu.{0,35}(dữ kiện|đề bài|kết quả|bảng con|phiếu)|thay.{0,20}(kết quả|đáp số).{0,20}(vào|lại)|ước lượng|hợp lý/i;
 const unitPattern = /(?:^|[\s(,;:])(?:mm|cm|dm|m|km|g|kg|tấn|ml|lít|giây|phút|giờ|đồng|cm2|cm²|m2|m²|cm3|cm³|m3|m³)(?=$|[\s).,;:])/i;
 const questionPattern = /tính|đặt tính|giải bài|bài toán|tìm|so sánh|điền|đo|vẽ|lập|câu hỏi|yêu cầu|hãy|bao nhiêu|mấy/i;
 const mathProductPattern = /phép tính|biểu thức|bài giải|đáp số|kết quả|sơ đồ|bảng|hình vẽ|câu trả lời|cách giải|phiếu|sản phẩm đo|mô hình/i;
 const mathCriteriaPattern = /tính đúng|đặt tính đúng|chọn đúng phép tính|giải thích được|nêu được.{0,25}(lý do|cách làm)|tóm tắt được|vẽ đúng|đo đúng|đúng đơn vị|kiểm tra được|vận dụng được|xác định đúng.{0,25}(dữ kiện|yêu cầu|quan hệ)/i;
 const supportPattern = /hỗ trợ|gợi mở|gợi ý|sơ đồ khuyết|bài số nhỏ|câu hỏi từng bước|thẻ phần|HS cần hỗ trợ/i;
 const extensionPattern = /mở rộng|thử thách|nâng cao|cách khác|tự đặt đề|HS hoàn thành sớm|HS khá/i;
-const realContextPattern = /đời sống|thực tế|gia đình|lớp học|trường|mua|bán|quãng đường|thời gian|cây|vườn|sân|địa phương|hằng ngày|ở nhà|tiền|đo chiều dài|diện tích/i;
+const realContextPattern = /đời sống|thực tế|thực tiễn|gia đình|lớp học|trường|mua|bán|quãng đường|thời gian|cây|vườn|sân|địa phương|hằng ngày|ở nhà|tiền|đo chiều dài|diện tích|thuyền|bến|tham quan|vịt|ao|quả táo|viên bi|kẹo|bánh|quyển vở|quyển sách|bông hoa|con vật|học sinh|bạn nhỏ|cửa hàng|chợ/i;
 
 function finding(rule: MathRule, message: string, location: Partial<PedagogyAuditFinding> = {}): PedagogyAuditFinding { return { code: rule.code, severity: rule.severity, autoFixable: rule.autoFixable, message, ...location } }
 function isMathSubject(subject: string) { return /^(toán|toan)$/i.test(String(subject || "").trim()) }
@@ -66,9 +66,14 @@ function answerVerificationText(activity: LessonActivity) {
   ].join(" ");
 }
 function answerMismatchMessage(activity: LessonActivity) {
-  const mismatch = findSimpleArithmeticMismatch(answerVerificationText(activity));
+  const verificationText = answerVerificationText(activity);
+  const mismatch = findSimpleArithmeticMismatch(verificationText);
   if (mismatch) {
     return `Đẳng thức ${mismatch.equation} sai; kết quả đúng của phép tính là ${mismatch.computed}.`;
+  }
+  const mcMismatch = findMultipleChoiceMismatch(verificationText);
+  if (mcMismatch) {
+    return `Đáp án trắc nghiệm chọn ${mcMismatch.chosenLetter} (${mcMismatch.chosenValue}) không khớp kết quả tính được (${mcMismatch.computedValue}); đáp án đúng phải là ${mcMismatch.expectedLetter}.`;
   }
   return "";
 }

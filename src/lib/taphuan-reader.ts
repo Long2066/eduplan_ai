@@ -51,14 +51,14 @@ export function extractDownloadBookPagesUrls(html: string): string[] {
   }
 }
 
-export function requestHttpsGet(targetUrl: string): Promise<{ statusCode: number; data: Buffer; contentType: string }> {
+function requestHttpsGetOnce(targetUrl: string): Promise<{ statusCode: number; data: Buffer; contentType: string }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(targetUrl);
     if (parsed.hostname !== ALLOWED_TAPHUAN_HOST) {
       return reject(new Error("Chỉ cho phép truy cập tài nguyên từ taphuan.nxbgd.vn"));
     }
 
-    const req = https.get(targetUrl, { agent: httpsAgent, timeout: 15000 }, (res) => {
+    const req = https.get(targetUrl, { agent: httpsAgent, timeout: 25000 }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (chunk: Buffer) => chunks.push(chunk));
       res.on("end", () => {
@@ -78,6 +78,29 @@ export function requestHttpsGet(targetUrl: string): Promise<{ statusCode: number
 
     req.on("error", (err) => reject(err));
   });
+}
+
+export async function requestHttpsGet(targetUrl: string): Promise<{ statusCode: number; data: Buffer; contentType: string }> {
+  const maxAttempts = 3;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const result = await requestHttpsGetOnce(targetUrl);
+      if (result.statusCode >= 500 && attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+        continue;
+      }
+      return result;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("Chỉ cho phép truy cập")) throw err;
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 800 * attempt));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Không thể kết nối tới taphuan.nxbgd.vn");
 }
 
 export async function fetchTaphuanReaderPages(readerUrl: string): Promise<string[]> {

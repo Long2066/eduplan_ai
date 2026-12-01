@@ -76,28 +76,32 @@ function pageNumbers(ocrText: string) {
 
 
 const ocrTaskPattern = /(?:\?|hãy|nêu|kể|viết|đọc|tính|giải|quan sát|thảo luận|chia sẻ|luyện tập|vận dụng|bài\s*\d+|câu\s*\d+)/i;
-const ocrVisualPattern = /(?:hình|tranh|ảnh|bảng|lược đồ|sơ đồ)\s*\d*|quan sát/i;
+const ocrNoiseLinePattern = /^(?:---\s*hết\s*ảnh\s*---|\[sgk[^\]]*\]|\[trang\s*\d+[^\]]*\]|kết nối tri thức|với cuộc sống|\d{1,3})$/i;
+const ocrVisualDescriptionPattern = /^\[mô tả\s+/i;
+const ocrVisualPattern = /(?<![\p{L}])(?:hình|tranh|ảnh|bảng|lược đồ|sơ đồ)(?![\p{L}])\s*\d*|(?<![\p{L}])quan sát(?![\p{L}])/iu;
 
 function ocrTasks(ocrText: string): SourceTruthTask[] {
   return lines(ocrText)
-    .filter((line) => ocrTaskPattern.test(line))
-    .slice(0, 24)
+    .filter((line) => !ocrNoiseLinePattern.test(line) && !ocrVisualDescriptionPattern.test(line) && ocrTaskPattern.test(line))
+    .slice(0, 28)
     .map((line, index) => ({
       id: `ocr-task-${index + 1}`,
       label: line,
-      kind: /quan sát|hình|tranh|ảnh/i.test(line) ? "observe" : /viết/i.test(line) ? "write" : /đọc/i.test(line) ? "read" : "task",
+      kind: /quan sát|(?<![\p{L}])(?:hình|tranh|ảnh)(?![\p{L}])/iu.test(line) ? "observe" : /viết/i.test(line) ? "write" : /đọc/i.test(line) ? "read" : "task",
       source: "ocr" as const,
       evidence: [line],
     }));
 }
 
 function ocrVisuals(ocrText: string): SourceTruthVisual[] {
-  return lines(ocrText)
-    .filter((line) => ocrVisualPattern.test(line))
-    .slice(0, 16)
+  const allLines = lines(ocrText).filter((line) => !ocrNoiseLinePattern.test(line));
+  const described = allLines.filter((line) => ocrVisualDescriptionPattern.test(line));
+  const matched = allLines.filter((line) => !ocrVisualDescriptionPattern.test(line) && ocrVisualPattern.test(line));
+  return uniqueStrings([...described, ...matched])
+    .slice(0, 20)
     .map((line, index) => ({
       id: `ocr-visual-${index + 1}`,
-      label: line,
+      label: line.replace(/^\[mô tả\s+([^\]]+)\]\s*:?\s*/i, "$1: ").trim(),
       description: line,
       source: "ocr" as const,
       evidence: [line],
