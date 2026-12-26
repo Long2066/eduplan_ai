@@ -198,8 +198,9 @@ describe("header-led-contract, real-time scraper, Frameless News & KHBD Streams"
     expect(html).toContain("EduPlan - AI");
     expect(html).toContain("Công văn 2345/BGDĐT-GDTH");
     expect(html).toContain("justify-center");
-    expect(html).toContain("text-[#1E3A8A]");
-    expect(html).toContain("bg-brand-600");
+    expect(html).toContain("text-[#0F2A6B]");
+    expect(html).toContain("bg-[#1D4ED8]");
+    expect(html).not.toContain("will-change-transform");
     expect(html).not.toContain("Thanh Niên");
   });
 

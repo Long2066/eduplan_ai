@@ -2023,14 +2023,14 @@ export function AuthPanel({
           </div>
 
           {/* Legal statement footer */}
-          <p className="mt-4 text-center text-[11.5px] leading-relaxed text-slate-600">
+          <p className="mt-4 text-center text-[11.5px] leading-relaxed text-slate-600 [text-wrap:balance]">
             Khi sử dụng EduPlan AI, bạn đồng ý với{" "}
             <button
               className="font-semibold text-brand-600 hover:underline"
               type="button"
               onClick={() => setPolicyTitle("Điều khoản sử dụng")}
             >
-              Điều khoản sử dụng
+              Điều khoản sử&nbsp;dụng
             </button>{" "}
             và{" "}
             <button
@@ -2038,7 +2038,7 @@ export function AuthPanel({
               type="button"
               onClick={() => setPolicyTitle("Chính sách bảo mật")}
             >
-              Chính sách bảo mật
+              Chính sách bảo&nbsp;mật
             </button>
             .
           </p>

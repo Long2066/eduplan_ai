@@ -144,7 +144,7 @@ export function StudioEmptyPreview({
   // STATE B: Fresh Workspace → Authoritative EduPlan AI Studio Overview
   return (
     <section className="flex h-full min-h-[460px] flex-col justify-between overflow-y-auto rounded-2xl bg-white p-5 sm:p-7 shadow-sm ring-1 ring-slate-900/10">
-      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center">
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center">
         {/* Institutional Badge */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-brand-700 ring-1 ring-brand-200/80">
@@ -156,34 +156,34 @@ export function StudioEmptyPreview({
           </span>
         </div>
 
-        <h2 className="mt-4 text-2xl sm:text-[28px] font-extrabold tracking-tight text-slate-900 leading-tight">
-          Soạn Kế hoạch bài dạy bám sát SGK &amp; Sách giáo viên
+        <h2 className="mt-4 text-xl sm:text-[24px] lg:text-[26px] lg:whitespace-nowrap font-extrabold tracking-tight text-slate-900 leading-tight [text-wrap:balance]">
+          Soạn Kế hoạch bài dạy bám sát SGK &amp; Sách giáo&nbsp;viên
         </h2>
-        <p className="mt-2.5 text-sm leading-relaxed text-slate-600">
-          Không còn phải tìm và chụp từng trang sách. Chỉ cần chọn <strong>Lớp</strong> và <strong>Môn học</strong> bên trái, toàn bộ bài học sẽ hiện ra — bấm chọn bài để nạp tự động đúng trang SGK + SGV và kiểm định sư phạm trước khi xuất Word.
+        <p className="mt-2.5 text-sm leading-relaxed text-slate-600 [text-wrap:pretty]">
+          Không còn phải tìm và chụp từng trang sách. Chỉ cần chọn <strong>Lớp</strong> và <strong>Môn học</strong> bên trái, toàn bộ bài học sẽ hiện ra — bấm chọn bài để nạp tự động đúng trang SGK + SGV và kiểm định sư phạm trước khi xuất&nbsp;Word.
         </p>
 
         {/* 3 Real KPI Trust Cards */}
         <div className="mt-6 grid gap-3 sm:grid-cols-3">
           <div className="rounded-2xl bg-slate-50/90 p-4 ring-1 ring-slate-900/5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Kho học liệu số</p>
-            <p className="mt-1.5 text-xl font-extrabold text-slate-900 tabular-nums">56 SGK + 56 SGV</p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              1.438 bài học Lớp 1–5 tự động định vị trang sách.
+            <p className="mt-1.5 whitespace-nowrap text-xl font-extrabold text-slate-900 tabular-nums">56 SGK + 56 SGV</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 [text-wrap:pretty]">
+              1.438 bài học Lớp 1–5 tự động định vị trang&nbsp;sách.
             </p>
           </div>
           <div className="rounded-2xl bg-slate-50/90 p-4 ring-1 ring-slate-900/5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Kiểm định tự động</p>
-            <p className="mt-1.5 text-xl font-extrabold text-brand-700 tabular-nums">CV 2345 · 4 pha</p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              Khớp mục tiêu, thời lượng 35&apos;/tiết &amp; đối thoại 1:1 GV–HS.
+            <p className="mt-1.5 whitespace-nowrap text-xl font-extrabold text-brand-700 tabular-nums">CV 2345 · 4 pha</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 [text-wrap:pretty]">
+              Khớp mục tiêu, thời lượng 35&apos;/tiết &amp; đối thoại 1:1&nbsp;GV–HS.
             </p>
           </div>
           <div className="rounded-2xl bg-slate-50/90 p-4 ring-1 ring-slate-900/5">
             <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Đầu ra chuẩn in</p>
-            <p className="mt-1.5 text-xl font-extrabold text-emerald-700">Word (.docx)</p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              Bảng 2 cột GV–HS, công thức toán &amp; minh họa SGK.
+            <p className="mt-1.5 whitespace-nowrap text-xl font-extrabold text-emerald-700">Word (.docx)</p>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 [text-wrap:pretty]">
+              Bảng 2 cột GV–HS, công thức toán &amp; minh họa&nbsp;SGK.
             </p>
           </div>
         </div>
@@ -193,17 +193,17 @@ export function StudioEmptyPreview({
           <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Quy trình 3 bước nhanh</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-3">
             {[
-              { num: "01", title: "Chọn Lớp & Môn", desc: "Danh mục toàn bộ bài học tự động tải ngay." },
-              { num: "02", title: "Bấm chọn 1 bài", desc: "Tự nạp đúng trang SGK và gắn trang SGV." },
-              { num: "03", title: "Tạo & Xuất Word", desc: "Kiểm định sư phạm, đối chiếu SGK rồi tải .docx." },
+              { num: "01", title: "Chọn Lớp & Môn", desc: "Danh mục toàn bộ bài học tự động tải\u00A0ngay." },
+              { num: "02", title: "Bấm chọn 1 bài", desc: "Tự nạp đúng trang SGK và gắn trang\u00A0SGV." },
+              { num: "03", title: "Tạo & Xuất Word", desc: "Kiểm định sư phạm, đối chiếu SGK rồi tải\u00A0.docx." },
             ].map((step) => (
               <div key={step.num} className="flex items-start gap-2.5">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-600 text-[11px] font-extrabold text-white tabular-nums">
                   {step.num}
                 </span>
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-slate-900">{step.title}</p>
-                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">{step.desc}</p>
+                  <p className="whitespace-nowrap text-xs font-bold text-slate-900">{step.title}</p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed text-slate-600 [text-wrap:pretty]">{step.desc}</p>
                 </div>
               </div>
             ))}
@@ -214,11 +214,11 @@ export function StudioEmptyPreview({
         {onLoadSampleLesson ? (
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-gradient-to-r from-brand-50/90 via-white to-emerald-50/70 p-4 ring-1 ring-brand-200/70">
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-bold text-slate-900">
-                Muốn kiểm chứng chất lượng giáo án A4 trước khi soạn?
+              <p className="text-xs font-bold text-slate-900 [text-wrap:balance]">
+                Muốn kiểm chứng chất lượng giáo án A4 trước khi&nbsp;soạn?
               </p>
-              <p className="mt-0.5 text-xs text-slate-600">
-                Mở nhanh bản mẫu <strong>Toán Lớp 4 — Bài 54. Phân số và phép chia số tự nhiên</strong>.
+              <p className="mt-0.5 text-xs text-slate-600 [text-wrap:pretty]">
+                Mở nhanh bản mẫu <strong>Toán Lớp 4 — Bài 54. Phân số và phép chia số tự&nbsp;nhiên</strong>.
               </p>
             </div>
             <button

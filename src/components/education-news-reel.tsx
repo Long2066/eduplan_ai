@@ -52,9 +52,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-cv2345",
     code: "CV 2345/BGDĐT-GDTH",
     category: "Cơ sở pháp lý",
-    title: "Chuẩn cấu trúc Kế hoạch bài dạy Tiểu học",
+    title: "Chuẩn cấu trúc Kế hoạch bài dạy Tiểu\u00A0học",
     summary:
-      "Thiết kế đủ 4 pha Khởi động – Khám phá – Luyện tập – Vận dụng với bảng 2 cột Hoạt động GV và Hoạt động HS song hành.",
+      "Thiết kế đủ 4 pha Khởi động – Khám phá – Luyện tập – Vận dụng với bảng 2 cột Hoạt động GV và Hoạt động HS song\u00A0hành.",
     metric: "4 pha · 2 cột GV–HS",
     accent: "brand",
     icon: (
@@ -67,9 +67,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-tt02",
     code: "TT 02/2025/TT-BGDĐT",
     category: "Năng lực số",
-    title: "Tích hợp Khung Năng lực số Bậc 1 – Tiểu học",
+    title: "Tích hợp Khung Năng lực số Bậc 1 – Tiểu\u00A0học",
     summary:
-      "Gắn mã năng lực số với nhiệm vụ thao tác thực tế, học liệu số và sản phẩm đánh giá được của học sinh.",
+      "Gắn mã năng lực số với nhiệm vụ thao tác thực tế, học liệu số và sản phẩm đánh giá được của học\u00A0sinh.",
     metric: "Khung NLS Bậc 1",
     accent: "sky",
     icon: (
@@ -82,9 +82,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-thinking",
     code: "PHÁT TRIỂN TƯ DUY",
     category: "Năng lực đặc thù 13 môn",
-    title: "Tích hợp phát triển tư duy bậc cao theo từng môn",
+    title: "Tích hợp phát triển tư duy bậc cao theo từng\u00A0môn",
     summary:
-      "Thích ứng theo đặc thù 13 môn Tiểu học; chuyên sâu Toán học với chuỗi trực quan CPA, đa cách giải, bắt lỗi sai và bài toán mở.",
+      "Thích ứng theo đặc thù 13 môn Tiểu học; chuyên sâu Toán với chuỗi trực quan CPA, đa cách giải, bắt lỗi sai & bài toán\u00A0mở.",
     metric: "13 môn · Chuyên sâu Toán CPA",
     accent: "indigo",
     icon: (
@@ -97,9 +97,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-tt27",
     code: "TT 27/2020/TT-BGDĐT",
     category: "Đánh giá học sinh",
-    title: "Đánh giá thường xuyên vì sự tiến bộ",
+    title: "Đánh giá thường xuyên vì sự tiến\u00A0bộ",
     summary:
-      "Xác định rõ sản phẩm học tập, tiêu chí thành công, dự kiến lỗi sai phổ biến và cách GV phản hồi hỗ trợ ngay tại lớp.",
+      "Xác định rõ sản phẩm học tập, tiêu chí thành công, dự kiến lỗi sai phổ biến và cách GV phản hồi hỗ trợ ngay tại\u00A0lớp.",
     metric: "Đánh giá thường xuyên",
     accent: "emerald",
     icon: (
@@ -112,9 +112,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-gdpt2018",
     code: "CT GDPT 2018",
     category: "Kho ngữ liệu gốc",
-    title: "Hệ thống hóa 56 SGK & 56 SGV lớp 1–5",
+    title: "Hệ thống hóa 56 SGK & 56 SGV lớp\u00A01–5",
     summary:
-      "Phủ đủ 13 môn Tiểu học; chọn bài là tự động nạp đúng trang SGK gốc và đối chiếu SGV, giữ sát mạch kiến thức.",
+      "Phủ đủ 13 môn Tiểu học; chọn bài là tự động nạp đúng trang SGK gốc và đối chiếu SGV, giữ sát mạch kiến\u00A0thức.",
     metric: "13 môn · 56 SGK + 56 SGV",
     accent: "indigo",
     icon: (
@@ -127,9 +127,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-audit",
     code: "KIỂM ĐỊNH SƯ PHẠM",
     category: "Hậu kiểm tự động",
-    title: "Rà soát logic mục tiêu & thời lượng 35 phút",
+    title: "Rà soát logic mục tiêu & thời lượng 35\u00A0phút",
     summary:
-      "Tự động kiểm tra chéo 236 tiêu chí sư phạm, tính ăn khớp cặp hành động GV–HS và cân đối quỹ thời gian từng tiết.",
+      "Tự động kiểm tra chéo 236 tiêu chí sư phạm, tính ăn khớp cặp hành động GV–HS và cân đối quỹ thời gian từng\u00A0tiết.",
     metric: "236 tiêu chí hậu kiểm",
     accent: "brand",
     icon: (
@@ -142,9 +142,9 @@ const PEDAGOGY_STANDARD_ITEMS: PedagogyStandardCard[] = [
     id: "std-docx",
     code: "XUẤT WORD (.DOCX)",
     category: "Học liệu trực quan",
-    title: "Cắt ảnh SGK sắc nét & đóng gói bản in A4",
+    title: "Cắt ảnh SGK sắc nét & đóng gói bản in\u00A0A4",
     summary:
-      "Trích xuất tranh minh họa, mô hình toán, mẫu chữ ô li vào đúng bước GV trong file Word chuẩn Times New Roman.",
+      "Trích xuất tranh minh họa, mô hình toán, mẫu chữ ô li vào đúng bước GV trong file Word chuẩn Times New\u00A0Roman.",
     metric: "A4 chuẩn in · Ảnh High-DPI",
     accent: "emerald",
     icon: (
@@ -183,10 +183,10 @@ function StandardItemCard({ item }: { item: PedagogyStandardCard }) {
           </div>
         </div>
 
-        <h4 className="mt-2.5 text-[13px] font-bold leading-snug text-slate-900">
+        <h4 className="mt-2.5 text-[13px] font-bold leading-snug text-slate-900 [text-wrap:balance]">
           {item.title}
         </h4>
-        <p className="mt-1 text-[11.5px] leading-relaxed text-slate-700">
+        <p className="mt-1 text-[11.5px] leading-relaxed text-slate-700 [text-wrap:pretty]">
           {item.summary}
         </p>
 

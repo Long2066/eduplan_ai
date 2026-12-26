@@ -76,6 +76,30 @@ textarea {
   font: inherit;
 }
 
+/* Chống rơi 1 chữ mồ côi xuống dòng trên toàn bộ tiêu đề & đoạn văn giao diện */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  text-wrap: balance;
+}
+
+p,
+li,
+figcaption {
+  text-wrap: pretty;
+}
+
+.a4-page h1,
+.a4-page h2,
+.a4-page h3,
+.a4-page p,
+.a4-page li {
+  text-wrap: wrap;
+}
+
 /* ───────────────────────── TOP NAVIGATION ───────────────────────── */
 .app-topbar {
   position: fixed;
@@ -2451,19 +2475,19 @@ textarea {
 /* ── AUTH CINEMATIC INTRO, LIVE AI AMBIENT & OUTRO MOTION ── */
 @keyframes authNavIn {
   from { opacity: 0; transform: translateY(-14px); }
-  to { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes authShellIn {
   from { opacity: 0; transform: scale(0.982) translateY(10px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes authStaggerUp {
   from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: translateY(0); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes authCardIn {
   from { opacity: 0; transform: translateX(22px) scale(0.985); }
-  to { opacity: 1; transform: translateX(0) scale(1); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes authHeadlineSheen {
   0% { background-position: 0% 50%; }
@@ -2494,20 +2518,20 @@ textarea {
 }
 @keyframes studioEnter {
   from { opacity: 0; transform: translateY(10px) scale(0.992); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 1; transform: none; }
 }
 
 .auth-intro-nav {
-  animation: authNavIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: authNavIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 .auth-intro-shell {
-  animation: authShellIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.06s both;
+  animation: authShellIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.06s backwards;
 }
 .auth-intro-stagger {
-  animation: authStaggerUp 0.58s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: authStaggerUp 0.58s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 .auth-intro-card {
-  animation: authCardIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+  animation: authCardIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.14s backwards;
 }
 .auth-headline-sheen {
   background-size: 220% auto;
@@ -2555,7 +2579,7 @@ textarea {
   transition: opacity 0.44s cubic-bezier(0.4, 0, 0.2, 1), transform 0.44s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .animate-studio-enter {
-  animation: studioEnter 0.48s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: studioEnter 0.48s cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 /* ── OPTION B: TACTILE REAL SGK & A4 PAPER FILMSTRIP + EDITORIAL OUTRO ── */
@@ -2857,59 +2881,59 @@ textarea {
   }
 }
 
-/* ───────────────────────── CENTERED HEADER ANNOUNCEMENT TRANSITIONS (6 EFFECTS) ───────────────────────── */
+/* ───────────────────────── CENTERED HEADER ANNOUNCEMENT TRANSITIONS (6 EFFECTS — ZERO POST-ANIMATION GPU BLUR) ───────────────────────── */
 @keyframes hbSlideUpIn {
-  from { opacity: 0; transform: translate3d(0, 14px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes hbSlideUpOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0); }
-  to { opacity: 0; transform: translate3d(0, -14px, 0); }
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-12px); }
 }
 
 @keyframes hbSlideDownIn {
-  from { opacity: 0; transform: translate3d(0, -14px, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; transform: translateY(-12px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes hbSlideDownOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0); }
-  to { opacity: 0; transform: translate3d(0, 14px, 0); }
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(12px); }
 }
 
 @keyframes hbBlurZoomIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes hbBlurZoomOut {
-  from { opacity: 1; transform: translateY(0); }
-  to { opacity: 0; transform: translateY(-6px); }
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-8px); }
 }
 
 @keyframes hbDriftXIn {
-  from { opacity: 0; transform: translate3d(-26px, 0, 0); }
-  to { opacity: 1; transform: translate3d(0, 0, 0); }
+  from { opacity: 0; transform: translateX(-22px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes hbDriftXOut {
-  from { opacity: 1; transform: translate3d(0, 0, 0); }
-  to { opacity: 0; transform: translate3d(26px, 0, 0); }
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(22px); }
 }
 
 @keyframes hbFlipXIn {
-  from { opacity: 0; transform: perspective(700px) rotateX(68deg) translate3d(0, 4px, 0); }
-  to { opacity: 1; transform: perspective(700px) rotateX(0deg) translate3d(0, 0, 0); }
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes hbFlipXOut {
-  from { opacity: 1; transform: perspective(700px) rotateX(0deg) translate3d(0, 0, 0); }
-  to { opacity: 0; transform: perspective(700px) rotateX(-68deg) translate3d(0, -4px, 0); }
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-10px); }
 }
 
 @keyframes hbClipWipeIn {
-  from { opacity: 0.25; clip-path: inset(0 50% 0 50%); }
-  to { opacity: 1; clip-path: inset(0 0 0 0); }
+  from { opacity: 0.25; clip-path: inset(0 45% 0 45%); }
+  to { opacity: 1; clip-path: none; }
 }
 @keyframes hbClipWipeOut {
   from { opacity: 1; clip-path: inset(0 0 0 0); }
-  to { opacity: 0; clip-path: inset(0 50% 0 50%); }
+  to { opacity: 0; clip-path: inset(0 45% 0 45%); }
 }
 
 @keyframes hbProgressSweep {
@@ -2917,18 +2941,18 @@ textarea {
   to { transform: scaleX(1); }
 }
 
-.hb-enter-slide-up { animation: hbSlideUpIn 560ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.hb-exit-slide-up { animation: hbSlideUpOut 420ms cubic-bezier(0.4, 0, 1, 1) both; }
-.hb-enter-slide-down { animation: hbSlideDownIn 560ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.hb-exit-slide-down { animation: hbSlideDownOut 420ms cubic-bezier(0.4, 0, 1, 1) both; }
-.hb-enter-blur-zoom { animation: hbBlurZoomIn 600ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-.hb-exit-blur-zoom { animation: hbBlurZoomOut 420ms ease-in both; }
-.hb-enter-drift-x { animation: hbDriftXIn 580ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.hb-exit-drift-x { animation: hbDriftXOut 420ms cubic-bezier(0.4, 0, 1, 1) both; }
-.hb-enter-flip-x { animation: hbFlipXIn 620ms cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: center; }
-.hb-exit-flip-x { animation: hbFlipXOut 420ms cubic-bezier(0.4, 0, 1, 1) both; transform-origin: center; }
-.hb-enter-clip-wipe { animation: hbClipWipeIn 640ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.hb-exit-clip-wipe { animation: hbClipWipeOut 420ms ease-in both; }
+.hb-enter-slide-up { animation: hbSlideUpIn 520ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.hb-exit-slide-up { animation: hbSlideUpOut 400ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.hb-enter-slide-down { animation: hbSlideDownIn 520ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.hb-exit-slide-down { animation: hbSlideDownOut 400ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.hb-enter-blur-zoom { animation: hbBlurZoomIn 520ms cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+.hb-exit-blur-zoom { animation: hbBlurZoomOut 400ms ease-in forwards; }
+.hb-enter-drift-x { animation: hbDriftXIn 540ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.hb-exit-drift-x { animation: hbDriftXOut 400ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.hb-enter-flip-x { animation: hbFlipXIn 540ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.hb-exit-flip-x { animation: hbFlipXOut 400ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.hb-enter-clip-wipe { animation: hbClipWipeIn 580ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.hb-exit-clip-wipe { animation: hbClipWipeOut 400ms ease-in forwards; }
 .hb-progress-bar {
   transform-origin: left center;
   animation-name: hbProgressSweep;

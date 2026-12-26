@@ -36,9 +36,9 @@ const THEME_STYLES: Record<
   { bar: string; badge: string; text: string; progress: string }
 > = {
   blue: {
-    bar: "border-brand-200/80 bg-gradient-to-r from-[#EFF6FF] via-[#F8FBFF] to-[#EFF6FF]",
-    badge: "bg-brand-600 text-white shadow-2xs ring-1 ring-brand-700/15",
-    text: "text-[#1E3A8A]",
+    bar: "border-brand-200/80 bg-[#F0F6FF]",
+    badge: "bg-[#1D4ED8] text-white ring-1 ring-blue-800/15",
+    text: "text-[#0F2A6B]",
     progress: "bg-gradient-to-r from-brand-400/50 via-brand-600/65 to-sky-400/50",
   },
   red: {
@@ -139,10 +139,10 @@ export function HeaderMarqueeBar() {
       <div className="mx-auto flex min-h-[40px] w-full max-w-[1540px] items-center justify-center px-4 py-1.5 sm:px-6 lg:px-8">
         <div
           key={`${currentEntry.id}-${cycleKey}`}
-          className={`flex max-w-full items-center justify-center gap-2 text-center will-change-transform ${animClass}`}
+          className={`flex max-w-full items-center justify-center gap-2.5 text-center ${animClass}`}
         >
           <span
-            className={`inline-flex shrink-0 items-center rounded-md px-2 py-0.5 text-[10.5px] font-extrabold tracking-wide ${palette.badge}`}
+            className={`inline-flex shrink-0 items-center rounded-md px-2.5 py-0.5 text-[11px] font-bold tracking-wide ${palette.badge}`}
           >
             {badge}
           </span>
@@ -151,14 +151,14 @@ export function HeaderMarqueeBar() {
               href={currentEntry.href}
               target="_blank"
               rel="noopener noreferrer"
-              className={`truncate text-[13px] font-semibold leading-snug tracking-normal hover:underline underline-offset-4 sm:text-[14px] ${palette.text}`}
+              className={`truncate text-[13.5px] font-bold leading-snug tracking-normal hover:underline underline-offset-4 sm:text-[14.5px] ${palette.text}`}
               title={body}
             >
               {body}
             </a>
           ) : (
             <span
-              className={`line-clamp-1 text-[13px] font-semibold leading-snug tracking-normal sm:text-[14px] ${palette.text}`}
+              className={`line-clamp-1 text-[13.5px] font-bold leading-snug tracking-normal sm:text-[14.5px] ${palette.text}`}
               title={body}
             >
               {body}
