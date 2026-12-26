@@ -1,6 +1,11 @@
 import "server-only";
 import { generationSubjectKind } from "@/lib/generation/subject-routing";
 import { buildSourceTruth, type SourceTruth } from "@/lib/generation/source-truth";
+import {
+  loadTeacherGuideContextForLesson,
+  type LoadedTeacherGuideContext,
+} from "@/lib/generation/teacher-guide-loader";
+import type { SubscriptionPlan } from "@/lib/model-strategy";
 import { readNaturalSocialSourceInventory } from "@/lib/natural-social-source-inventory-store";
 import { readVietnameseSourceInventory } from "@/lib/vietnamese-source-inventory-store";
 import type { LessonInput, NaturalSocialSourceInventory, VietnameseSourceInventory } from "@/types/lesson";
@@ -9,6 +14,7 @@ export type StagedSourceContext = {
   subjectKind: ReturnType<typeof generationSubjectKind>;
   ocrSourceHashes: string[];
   sourceTruth: SourceTruth;
+  teacherGuide?: LoadedTeacherGuideContext;
   vietnamese?: {
     lessonKey: string;
     verifiedStatus: string;
@@ -28,6 +34,7 @@ export async function prepareStagedSourceContext(
   input: LessonInput,
   ocrSourceHashes: string[],
   ocrText = "",
+  options?: { plan?: SubscriptionPlan },
 ): Promise<StagedSourceContext> {
   const subjectKind = generationSubjectKind(input);
   const context: StagedSourceContext = {
@@ -36,6 +43,21 @@ export async function prepareStagedSourceContext(
     sourceTruth: buildSourceTruth({ input, ocrText, sourceHashes: ocrSourceHashes }),
     warnings: [],
   };
+
+  if (input.useTeacherGuide) {
+    try {
+      const loadedTeacherGuide = await loadTeacherGuideContextForLesson(input, options?.plan || "free");
+      if (loadedTeacherGuide?.text) {
+        context.teacherGuide = loadedTeacherGuide;
+      }
+    } catch (error) {
+      context.warnings.push(
+        error instanceof Error
+          ? `Không thể tự động nạp trang SGV: ${error.message}`
+          : "Không thể tự động nạp trang SGV.",
+      );
+    }
+  }
 
   if (subjectKind === "vietnamese") {
     try {

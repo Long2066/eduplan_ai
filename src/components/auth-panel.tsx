@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
+import React, { useCallback, useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
+import Image from "next/image";
 import {
   createUserWithEmailAndPassword,
   getRedirectResult,
@@ -20,14 +21,37 @@ import {
   normalizePhoneNumber,
   phoneToInternalEmail,
 } from "@/lib/phone-utils";
+import { EditorialPaperShowcase } from "@/components/editorial-paper-showcase";
+import { EducationNewsReel } from "@/components/education-news-reel";
+import { HeaderMarqueeBar } from "@/components/header-marquee-bar";
+import { LessonShowcaseTicker } from "@/components/lesson-showcase-ticker";
+import {
+  FeaturesFullScreenSection,
+  GuideFullScreenSection,
+  IntroFullScreenSection,
+  PUBLIC_SECTION_PATHS,
+  PUBLIC_SECTION_TITLES,
+  resolvePublicSectionFromPathname,
+  type PublicLandingSection,
+} from "@/components/public-nav-sections";
 
 type AuthPanelProps = {
   onSessionReady: () => Promise<void> | void;
-  onOpenGuide?: () => void;
-  onOpenIntro?: () => void;
   initialMode?: AuthMode;
   initialMethod?: AuthMethod;
+  initialSection?: PublicLandingSection;
 };
+
+const PUBLIC_NAV_ITEMS: Array<{
+  id: PublicLandingSection;
+  label: string;
+  href: string;
+}> = [
+  { id: "home", label: "Trang chủ", href: PUBLIC_SECTION_PATHS.home },
+  { id: "features", label: "Tính năng", href: PUBLIC_SECTION_PATHS.features },
+  { id: "guide", label: "Hướng dẫn", href: PUBLIC_SECTION_PATHS.guide },
+  { id: "intro", label: "Giới thiệu", href: PUBLIC_SECTION_PATHS.intro },
+];
 
 type AuthMode = "login" | "register" | "reset";
 type AuthMethod = "email" | "phone";
@@ -417,14 +441,22 @@ function HeroTechIllustration() {
           </filter>
         </defs>
 
-        {/* 1. Circuit traces */}
-        <g stroke="#38bdf8" strokeWidth="1.4" opacity="0.75" filter="url(#glowF)">
+        {/* 1. Circuit traces + live animated AI data pulses */}
+        <g stroke="#38bdf8" strokeWidth="1.4" opacity="0.65" filter="url(#glowF)">
           <path d="M198 55 L198 20 L138 20 L138 46" />
           <path d="M182 60 L120 60 L92 86 L60 86" />
           <path d="M176 76 L128 76 L110 108" />
           <path d="M236 48 L298 48 L332 20 L378 20" />
           <path d="M242 66 L316 66 L348 94 L388 94" />
           <path d="M238 80 L282 80 L306 118" />
+        </g>
+        <g fill="none" stroke="#e0f2fe" strokeWidth="2.1" strokeLinecap="round" filter="url(#glowF)">
+          <path className="animate-circuit-pulse" d="M198 55 L198 20 L138 20 L138 46" />
+          <path className="animate-circuit-pulse animate-circuit-pulse-delay-1" d="M182 60 L120 60 L92 86 L60 86" />
+          <path className="animate-circuit-pulse animate-circuit-pulse-delay-2" d="M176 76 L128 76 L110 108" />
+          <path className="animate-circuit-pulse animate-circuit-pulse-delay-1" d="M236 48 L298 48 L332 20 L378 20" />
+          <path className="animate-circuit-pulse animate-circuit-pulse-delay-2" d="M242 66 L316 66 L348 94 L388 94" />
+          <path className="animate-circuit-pulse" d="M238 80 L282 80 L306 118" />
         </g>
         <g fill="#7dd3fc" filter="url(#glowF)">
           <circle cx="138" cy="46" r="3.2" />
@@ -468,16 +500,16 @@ function HeroTechIllustration() {
           <text x="130" y="145" fontSize="11" fontWeight="900" fill="#1e3a8a">Giáo án</text>
           <rect x="226" y="134" width="24" height="13" rx="6.5" fill="url(#docBadge)" />
           <text x="238" y="144" fontSize="8" fontWeight="900" fill="#ffffff" textAnchor="middle">AI</text>
-          <circle cx="132" cy="166" r="6" fill="#22c55e" />
+          <circle className="animate-doc-check-1" cx="132" cy="166" r="6" fill="#22c55e" />
           <polyline points="129,166 131.5,169 136,163" stroke="#ffffff" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-          <rect x="142" y="162" width="84" height="7" rx="3.5" fill="#e2e8f0" />
-          <circle cx="132" cy="183" r="6" fill="#22c55e" />
+          <rect className="animate-doc-bar-1" x="142" y="162" width="84" height="7" rx="3.5" fill="#e2e8f0" />
+          <circle className="animate-doc-check-2" cx="132" cy="183" r="6" fill="#22c55e" />
           <polyline points="129,183 131.5,186 136,180" stroke="#ffffff" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-          <rect x="142" y="179" width="68" height="7" rx="3.5" fill="#e2e8f0" />
-          <circle cx="132" cy="200" r="6" fill="#22c55e" />
+          <rect className="animate-doc-bar-2" x="142" y="179" width="68" height="7" rx="3.5" fill="#e2e8f0" />
+          <circle className="animate-doc-check-3" cx="132" cy="200" r="6" fill="#22c55e" />
           <polyline points="129,200 131.5,203 136,197" stroke="#ffffff" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-          <rect x="142" y="196" width="78" height="7" rx="3.5" fill="#e2e8f0" />
-          <rect x="130" y="212" width="58" height="5" rx="2.5" fill="#bfdbfe" />
+          <rect className="animate-doc-bar-3" x="142" y="196" width="78" height="7" rx="3.5" fill="#e2e8f0" />
+          <rect className="animate-doc-scan" x="130" y="212" width="58" height="5" rx="2.5" fill="#93c5fd" />
         </g>
 
         {/* 5. Word badge */}
@@ -568,27 +600,27 @@ function FeatureChipsRow() {
   const items = [
     {
       icon: <BookOpenOutlineIcon className="h-6 w-6 text-white shrink-0" />,
-      titleTop: "Kho SGK NXB",
-      titleBottom: "Giáo dục",
-      subtitle: "Chọn trực tiếp, tiện lợi",
+      titleTop: "56 SGK + 56 SGV",
+      titleBottom: "1.438 bài học",
+      subtitle: "Tự nạp đúng trang theo bài",
     },
     {
       icon: <ShieldCheckOutlineIcon className="h-6 w-6 text-white shrink-0" />,
-      titleTop: "Chuẩn CV 2345",
+      titleTop: "Kiểm định CV 2345",
       titleBottom: "& GDPT 2018",
-      subtitle: "Đảm bảo đúng quy định",
+      subtitle: "Đối chiếu mục tiêu & 35'/tiết",
     },
     {
       icon: <DocumentTextOutlineIcon className="h-6 w-6 text-white shrink-0" />,
       titleTop: "Xuất Word (.docx)",
-      titleBottom: "",
-      subtitle: "Giáo án chuyên nghiệp, dễ chỉnh sửa",
+      titleBottom: "Bảng 2 cột GV–HS",
+      subtitle: "Kèm công thức toán & hình SGK",
     },
     {
       icon: <LightningBoltOutlineIcon className="h-6 w-6 text-white shrink-0" />,
-      titleTop: "Tiết kiệm",
-      titleBottom: "thời gian",
-      subtitle: "Tăng hiệu quả công việc",
+      titleTop: "Tích hợp Năng lực số",
+      titleBottom: "TT 02/2025",
+      subtitle: "Thiết kế hoạt động khả thi",
     },
   ];
 
@@ -597,8 +629,10 @@ function FeatureChipsRow() {
       {items.map((item, index) => (
         <div
           key={index}
-          className="auth-bento-card group relative flex min-w-0 flex-col justify-between rounded-2xl border border-white/30 bg-gradient-to-b from-white/[0.16] to-white/[0.06] px-3 py-2.5 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),0_10px_24px_rgba(3,20,75,0.25)] backdrop-blur-md transition-all duration-200 hover:-translate-y-0.5 hover:border-white/45 hover:bg-white/[0.2]"
+          style={{ animationDelay: `${420 + index * 75}ms` }}
+          className="auth-bento-card auth-intro-stagger group relative flex min-w-0 flex-col justify-between overflow-hidden rounded-2xl border border-white/30 bg-gradient-to-b from-white/[0.16] to-white/[0.06] px-3 py-2.5 text-white shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),0_10px_24px_rgba(3,20,75,0.25)] backdrop-blur-md transition-all duration-300 hover:-translate-y-0.5 hover:border-white/50 hover:bg-white/[0.22]"
         >
+          <span className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/20 to-transparent transition-transform duration-700 group-hover:translate-x-full" />
           {/* Top row: Crisp white outline icon on left + Bold title on right */}
           <div className="flex items-center gap-2.5">
             <span className="shrink-0 transition-transform group-hover:scale-105">
@@ -653,66 +687,6 @@ function PolicyModal({ title, content, onClose }: { title: string; content: stri
             onClick={onClose}
           >
             Đã hiểu & Đóng
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function FeaturesOverviewModal({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
-  if (!isOpen) return null;
-  const features = [
-    {
-      title: "1. Chọn trực tiếp SGK số từ NXB Giáo Dục",
-      desc: "Tích hợp đầy đủ sách giáo khoa Kết nối tri thức, Chân trời sáng tạo, Cánh diều. Giáo viên chỉ cần chọn bài và trang, không cần gõ lại thủ công.",
-    },
-    {
-      title: "2. Chuẩn Công văn 2345/BGDĐT-GDTH & GDPT 2018",
-      desc: "Tự động phân bổ cấu trúc 4 hoạt động: Khởi động, Khám phá, Luyện tập, Vận dụng. Đầy đủ hoạt động giáo viên, hoạt động học sinh, sản phẩm và đánh giá.",
-    },
-    {
-      title: "3. Tự động gợi ý mục tiêu, học liệu và năng lực số",
-      desc: "Hệ thống AI bám sát yêu cầu cần đạt (YCCĐ) của Bộ GD&ĐT, gợi ý phương pháp sư phạm tích cực, đồ dùng dạy học và tích hợp năng lực số thực chất.",
-    },
-    {
-      title: "4. Xuất file Word (.docx) chuẩn in ấn",
-      desc: "Tải về file DOCX hai cột chuẩn lề A4, công thức toán học sắc nét, bảng biểu căn chỉnh chuẩn mực, sẵn sàng chỉnh sửa và nộp tổ chuyên môn.",
-    },
-  ];
-
-  return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm animate-in fade-in duration-200">
-      <div className="max-h-[85vh] w-full max-w-2xl overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-900/10 flex flex-col animate-in zoom-in-95 duration-200">
-        <div className="flex items-center justify-between border-b border-slate-100 px-6 py-5 bg-gradient-to-r from-blue-50 to-indigo-50">
-          <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-blue-600">EduPlan AI · Tính năng nổi bật</span>
-            <h2 className="text-xl font-black text-slate-900 mt-0.5">Trợ lý Soạn Giáo Án Đột Phá</h2>
-          </div>
-          <button
-            type="button"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 transition-colors"
-            onClick={onClose}
-            aria-label="Đóng"
-          >
-            <span className="text-2xl leading-none">&times;</span>
-          </button>
-        </div>
-        <div className="overflow-y-auto p-6 space-y-4">
-          {features.map((f, i) => (
-            <div key={i} className="rounded-2xl border border-slate-100 bg-slate-50/60 p-4 transition-colors hover:border-blue-200 hover:bg-blue-50/30">
-              <h3 className="text-sm font-bold text-slate-900">{f.title}</h3>
-              <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-slate-600">{f.desc}</p>
-            </div>
-          ))}
-        </div>
-        <div className="border-t border-slate-100 px-6 py-4 bg-slate-50/80 flex justify-end">
-          <button
-            type="button"
-            className="inline-flex min-h-[44px] items-center justify-center px-5 py-2 rounded-xl text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-[0.98] shadow-sm transition-all"
-            onClick={onClose}
-          >
-            Đóng
           </button>
         </div>
       </div>
@@ -921,13 +895,50 @@ function PricingModal({
 
 export function AuthPanel({
   onSessionReady,
-  onOpenGuide,
-  onOpenIntro,
   initialMode = "login",
   initialMethod = "email",
+  initialSection,
 }: AuthPanelProps) {
+  const [activeSection, setActiveSection] = useState<PublicLandingSection>(() => {
+    if (initialSection) return initialSection;
+    if (typeof window !== "undefined") {
+      return resolvePublicSectionFromPathname(window.location.pathname);
+    }
+    return "home";
+  });
   const [mode, setMode] = useState<AuthMode>(initialMode);
   const [authMethod, setAuthMethod] = useState<AuthMethod>(initialMethod);
+
+  const handleSelectSection = useCallback((nextSection: PublicLandingSection) => {
+    setActiveSection(nextSection);
+    if (typeof window !== "undefined") {
+      const targetPath = PUBLIC_SECTION_PATHS[nextSection];
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ eduplanSection: nextSection }, "", targetPath);
+      }
+      document.title = PUBLIC_SECTION_TITLES[nextSection];
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (!initialSection) {
+      const detected = resolvePublicSectionFromPathname(window.location.pathname);
+      setActiveSection(detected);
+      document.title = PUBLIC_SECTION_TITLES[detected];
+    } else {
+      document.title = PUBLIC_SECTION_TITLES[initialSection];
+    }
+
+    const handlePopState = () => {
+      const next = resolvePublicSectionFromPathname(window.location.pathname);
+      setActiveSection(next);
+      document.title = PUBLIC_SECTION_TITLES[next];
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [initialSection]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -961,13 +972,14 @@ export function AuthPanel({
     privacy: defaultPrivacy,
   });
 
-  const [isFeaturesOpen, setIsFeaturesOpen] = useState(false);
   const [isPricingOpen, setIsPricingOpen] = useState(false);
   const [planQuota, setPlanQuota] = useState<PublicPlanQuota>({
     freeDailyLimit: 3,
     paidTrialDailyCredits: 10,
     paidTrialGenerationCost: 10,
   });
+
+  const [isTransitioningOut, setIsTransitioningOut] = useState(false);
 
   const clientReady = hasFirebaseClientConfig();
 
@@ -1025,7 +1037,14 @@ export function AuthPanel({
   }, [clientReady]);
 
   async function finishSession(user: User) {
-    await completeFirebaseAuthSession({ user, onSessionReady });
+    await completeFirebaseAuthSession({
+      user,
+      onSessionReady: async () => {
+        setIsTransitioningOut(true);
+        await new Promise((resolve) => window.setTimeout(resolve, 460));
+        await onSessionReady();
+      },
+    });
   }
 
   async function handleEmailAuth(e?: FormEvent) {
@@ -1304,7 +1323,7 @@ export function AuthPanel({
     }
   }
 
-  const title = mode === "register" ? "Tạo tài khoản" : mode === "reset" ? "Quên mật khẩu" : "Đăng nhập";
+  const title = mode === "register" ? "Tạo tài khoản" : mode === "reset" ? "Quên mật khẩu" : "Đăng nhập vào EduPlan AI";
   const subtitle =
     mode === "reset"
       ? authMethod === "phone"
@@ -1312,14 +1331,16 @@ export function AuthPanel({
         : "Nhập email để nhận link đặt lại mật khẩu tài khoản."
       : authMethod === "phone"
       ? mode === "login"
-        ? "Đăng nhập để sử dụng EduPlan AI và tạo giáo án thông minh"
-        : "Tạo tài khoản mới bằng số điện thoại để bắt đầu sử dụng"
+        ? "Hệ thống soạn kế hoạch bài dạy thông minh"
+        : "Tạo tài khoản mới bằng số điện thoại để bắt đầu"
       : mode === "login"
-      ? "Đăng nhập để sử dụng EduPlan AI và tạo giáo án thông minh"
+      ? "Hệ thống soạn kế hoạch bài dạy thông minh"
       : "Đăng ký tài khoản để bắt đầu sử dụng EduPlan AI";
 
+  const currentYear = new Date().getFullYear();
+
   return (
-    <div className="auth-panel-root relative flex flex-1 min-h-0 w-full max-w-full overflow-x-hidden lg:overflow-hidden flex-col items-center justify-start lg:justify-between px-3 py-3 sm:px-6 sm:py-5 lg:py-2.5 lg:px-8 selection:bg-blue-600 selection:text-white">
+    <div className={`auth-editorial-root relative flex min-h-screen w-full flex-col justify-between bg-[#F8FAFC] text-slate-900 selection:bg-brand-600 selection:text-white ${isTransitioningOut ? "auth-editorial-outro" : ""}`}>
       {/* Policy Modal */}
       {policyTitle ? (
         <PolicyModal
@@ -1329,258 +1350,182 @@ export function AuthPanel({
         />
       ) : null}
 
-      {/* Feature & Pricing Modals */}
-      <FeaturesOverviewModal isOpen={isFeaturesOpen} onClose={() => setIsFeaturesOpen(false)} />
+      {/* Pricing Modal (kept for internal compatibility, hidden on public navbar) */}
       <PricingModal isOpen={isPricingOpen} onClose={() => setIsPricingOpen(false)} quota={planQuota} />
 
-      {/* Background Watermark Vectors */}
-      <SchoolBuildingWatermark />
-      <BooksWatermark />
-
-      {/* ── 1. FLOATING TOP NAVBAR ── */}
-      <header className="auth-top-navbar shrink-0 mb-2.5 sm:mb-3.5 lg:mb-2 flex w-full max-w-[1200px] min-w-0 overflow-hidden flex-col gap-1.5 rounded-2xl border border-blue-100/90 bg-white/95 px-3 py-2 sm:px-6 sm:py-2.5 shadow-[0_8px_30px_rgba(37,99,235,0.06)] backdrop-blur-md">
-        <div className="flex w-full items-center justify-between">
-          {/* Brand Left */}
-          <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-blue-700 text-white shadow-md shadow-blue-600/30">
-              <BookLogoIcon className="h-5 w-5" />
+      {/* ── 1. FULL-WIDTH EDGE-TO-EDGE HEADER (1px hairline border, Dynamic URL Navigation) ── */}
+      <header className="auth-editorial-topbar auth-intro-nav sticky top-0 z-30 w-full border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 sm:h-[58px] w-full max-w-[1540px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-7">
+          {/* Clickable Brand Logo -> Returns to Trang chủ (/) */}
+          <a
+            href="/"
+            onClick={(e) => {
+              if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+                e.preventDefault();
+                handleSelectSection("home");
+              }
+            }}
+            className="flex items-center gap-2.5 rounded-xl py-1 pr-2 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30"
+          >
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-900/10">
+              <Image src="/icon.png" alt="Logo EduPlan AI" width={36} height={36} sizes="36px" className="h-full w-full object-cover" priority />
             </span>
-            <div className="flex items-center gap-2.5">
-              <span className="text-base sm:text-lg font-black tracking-tight text-slate-900 leading-tight">EduPlan AI</span>
-              <span className="hidden sm:inline h-3.5 w-px bg-slate-200" />
-              <span className="hidden md:inline text-xs sm:text-[13px] font-medium text-slate-500">Trợ lý AI cho giáo viên Việt Nam</span>
-            </div>
-          </div>
+            <span className="text-lg font-extrabold tracking-tight text-slate-900">EduPlan AI</span>
+          </a>
 
-          {/* Navigation & Action Right */}
-          <div className="flex items-center gap-2 sm:gap-4 md:gap-6">
-            <nav className="hidden lg:flex items-center gap-5 text-[13.5px] font-semibold text-slate-600">
-              <button
-                type="button"
-                className="hover:text-blue-600 transition-colors"
-                onClick={() => setIsFeaturesOpen(true)}
-              >
-                Tính năng
-              </button>
-              {onOpenGuide ? (
-                <button
-                  type="button"
-                  className="hover:text-blue-600 transition-colors"
-                  onClick={onOpenGuide}
+          {/* Center Clean Full-Page Route Nav: Trang chủ · Tính năng · Hướng dẫn · Giới thiệu */}
+          <nav
+            aria-label="Điều hướng trang chủ EduPlan AI"
+            className="hidden lg:flex items-center gap-7 text-sm font-semibold text-slate-600"
+          >
+            {PUBLIC_NAV_ITEMS.map((item) => {
+              const isActive = activeSection === item.id;
+              return (
+                <a
+                  key={item.id}
+                  href={item.href}
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+                      e.preventDefault();
+                      handleSelectSection(item.id);
+                    }
+                  }}
+                  className={`inline-flex min-h-[44px] items-center justify-center px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/30 rounded-lg ${
+                    isActive
+                      ? "font-bold text-blue-600"
+                      : "text-slate-600 hover:text-blue-600"
+                  }`}
                 >
-                  Hướng dẫn sử dụng
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="hover:text-blue-600 transition-colors"
-                onClick={() => setIsPricingOpen(true)}
-              >
-                Bảng giá
-              </button>
-              {onOpenIntro ? (
-                <button
-                  type="button"
-                  className="hover:text-blue-600 transition-colors"
-                  onClick={onOpenIntro}
-                >
-                  Giới thiệu
-                </button>
-              ) : null}
-            </nav>
+                  {item.label}
+                </a>
+              );
+            })}
+          </nav>
 
-            {/* Nhóm Zalo Hỗ Trợ Button */}
-            <a
-              href={ZALO_SUPPORT_URL}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 sm:gap-2 rounded-full border border-blue-200 bg-blue-50/60 px-2.5 sm:px-3.5 py-1.5 text-[11.5px] sm:text-[13px] font-bold text-blue-700 hover:bg-blue-100/70 hover:border-blue-300 transition-all active:scale-[0.98] shadow-2xs whitespace-nowrap"
-              title="Tham gia nhóm Zalo hỗ trợ kỹ thuật"
-            >
-              <UsersIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-blue-600 shrink-0" />
-              <span>Nhóm Zalo hỗ trợ</span>
-            </a>
-          </div>
+          {/* Right Subtle Support Pill */}
+          <a
+            href={ZALO_SUPPORT_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-[13px] font-semibold text-slate-700 shadow-sm transition-all hover:border-slate-300 hover:bg-slate-50 hover:text-slate-950 active:scale-[0.98] whitespace-nowrap"
+            title="Tham gia nhóm Zalo hỗ trợ kỹ thuật"
+          >
+            <UsersIcon className="h-4 w-4 text-brand-600 shrink-0" />
+            <span>Nhóm Zalo hỗ trợ</span>
+          </a>
         </div>
 
-        {/* Mobile quick-action sub-row on screens < lg */}
-        <nav className="flex lg:hidden flex-wrap items-center justify-center gap-x-3 border-t border-slate-100 pt-1 text-xs font-semibold text-slate-600">
-          <button
-            type="button"
-            className="min-h-[44px] flex items-center px-2 hover:text-blue-600 transition-colors"
-            onClick={() => setIsFeaturesOpen(true)}
-          >
-            Tính năng
-          </button>
-          {onOpenGuide ? (
-            <button
-              type="button"
-              className="min-h-[44px] flex items-center px-2 hover:text-blue-600 transition-colors"
-              onClick={onOpenGuide}
-            >
-              Hướng dẫn
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="min-h-[44px] flex items-center px-2 hover:text-blue-600 transition-colors"
-            onClick={() => setIsPricingOpen(true)}
-          >
-            Bảng giá
-          </button>
-          {onOpenIntro ? (
-            <button
-              type="button"
-              className="min-h-[44px] flex items-center px-2 hover:text-blue-600 transition-colors"
-              onClick={onOpenIntro}
-            >
-              Giới thiệu
-            </button>
-          ) : null}
+        {/* Mobile Nav Sub-row (< lg) */}
+        <nav
+          aria-label="Điều hướng di động EduPlan AI"
+          className="flex lg:hidden flex-wrap items-center justify-center gap-x-5 border-t border-slate-100 px-3 py-0.5 text-xs font-semibold text-slate-600"
+        >
+          {PUBLIC_NAV_ITEMS.map((item) => {
+            const isActive = activeSection === item.id;
+            return (
+              <a
+                key={item.id}
+                href={item.href}
+                aria-current={isActive ? "page" : undefined}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+                    e.preventDefault();
+                    handleSelectSection(item.id);
+                  }
+                }}
+                className={`inline-flex min-h-[44px] items-center justify-center px-1.5 transition-colors ${
+                  isActive
+                    ? "font-bold text-blue-600"
+                    : "text-slate-600 hover:text-blue-600"
+                }`}
+              >
+                {item.label}
+              </a>
+            );
+          })}
         </nav>
       </header>
 
-      {/* ── 2. MAIN SPLIT CARD SHELL ── */}
-      <div className="auth-hero-shell relative flex w-full max-w-[1200px] lg:flex-1 lg:min-h-0 lg:max-h-[700px] flex-col lg:flex-row overflow-hidden rounded-[26px] p-2 sm:p-2.5 lg:p-2.5 shadow-[0_24px_70px_-12px_rgba(6,32,112,0.38)] ring-1 ring-white/55 my-auto">
-        {/* Soft Background Halftone & Dot Waves */}
-        <div className="auth-hero-dot-wave pointer-events-none absolute inset-0 z-0" />
-        <div className="pointer-events-none absolute -left-20 -top-20 h-96 w-96 rounded-full bg-sky-400/25 blur-3xl" />
-        <div className="pointer-events-none absolute left-1/3 top-1/2 h-80 w-80 -translate-y-1/2 rounded-full bg-blue-400/20 blur-3xl" />
+      {/* ── 1B. FULL-WIDTH SUB-HEADER RUNNING RED TEXT RIBBON (ADMIN-MANAGED, LIVE SYNCED) ── */}
+      <HeaderMarqueeBar />
 
-        {/* ── LEFT HERO PANEL ── */}
-        <div className="auth-left-panel relative z-10 flex min-w-0 flex-1 flex-col justify-between p-4 sm:p-5 lg:p-5 text-white">
-          <div>
-            {/* Top Brand Tag */}
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 backdrop-blur-sm ring-1 ring-white/20">
-                <BookLogoIcon className="h-4 w-4" />
-              </span>
-              <span className="text-lg font-black tracking-tight text-white">EduPlan AI</span>
+      {/* ── 2. FULL-SCREEN BODY BELOW HEADER & MARQUEE (Switches cleanly by section & dynamic URL) ── */}
+      {activeSection === "features" ? (
+        <main className="auth-editorial-main flex w-full flex-1 flex-col">
+          <FeaturesFullScreenSection onNavigate={handleSelectSection} />
+        </main>
+      ) : activeSection === "guide" ? (
+        <main className="auth-editorial-main flex w-full flex-1 flex-col">
+          <GuideFullScreenSection onNavigate={handleSelectSection} />
+        </main>
+      ) : activeSection === "intro" ? (
+        <main className="auth-editorial-main flex w-full flex-1 flex-col">
+          <IntroFullScreenSection onNavigate={handleSelectSection} />
+        </main>
+      ) : (
+      <main className="auth-editorial-main mx-auto flex w-full max-w-[1540px] flex-1 items-center lg:items-stretch px-4 py-4 sm:px-6 sm:py-5 lg:px-7 lg:py-0">
+        <div className="grid w-full items-center lg:items-stretch gap-5 lg:grid-cols-[minmax(0,1fr)_396px_264px] xl:grid-cols-[minmax(0,1fr)_408px_272px] xl:gap-6">
+          {/* ── LEFT COLUMN: 4-Station Architecture Pipeline (Style 1B) + Frameless Rolling A4 KHBD ── */}
+          <div className="auth-editorial-left min-w-0 space-y-3 lg:self-center lg:py-3.5">
+            {/* Tier 1: Minimalist 4-Station Architecture Strip (Style 1B) */}
+            <div className="auth-intro-stagger" style={{ animationDelay: "90ms" }}>
+              <EditorialPaperShowcase />
             </div>
 
-            {/* Headline */}
-            <h1 className="auth-hero-headline mt-2 sm:mt-2.5 text-2xl sm:text-3xl lg:text-[32px] xl:text-[35px] font-black leading-[1.16] tracking-tight text-white">
-              Trợ lý soạn giáo án<br />
-              thông minh cho giáo viên<br />
-              <span className="italic font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-sky-200 via-sky-100 to-white">
-                thời đại số
-              </span>
-            </h1>
-
-            {/* Subtitle description */}
-            <p className="auth-hero-subtitle mt-2 max-w-[340px] text-xs sm:text-[13px] leading-relaxed text-blue-100/90 font-medium">
-              Soạn giáo án chuẩn Công văn 2345 &amp; GDPT 2018, tiết kiệm thời gian, xuất Word nhanh chóng, hỗ trợ chọn SGK và lập kế hoạch bài dạy chuyên nghiệp.
-            </p>
-
-            {/* Middle Row: 4 Checklist items + 3D Scene */}
-            <div className="auth-hero-mid mt-3 sm:mt-4 grid grid-cols-1 md:grid-cols-[285px_1fr] xl:grid-cols-[305px_1fr] items-center gap-3 lg:gap-4">
-              {/* 4 Checklist Bullets */}
-              <ul className="auth-checklist space-y-2 sm:space-y-2.5">
-                {[
-                  "Chọn trực tiếp SGK số từ NXB Giáo dục",
-                  "Tự động gợi ý mục tiêu, hoạt động, học liệu",
-                  "Xuất giáo án Word (.docx) chuẩn chỉnh",
-                  "Tối ưu thời gian soạn bài cho giáo viên",
-                ].map((item, idx) => (
-                  <li key={idx} className="flex items-center gap-2.5">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#70baff]/35 text-white ring-1 ring-white/50 shadow-xs">
-                      <CheckmarkIcon className="h-3 w-3" />
-                    </span>
-                    <span className="auth-checklist-text text-xs sm:text-[12.5px] font-semibold text-white/95 leading-snug md:whitespace-nowrap">
-                      {item}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-
-              {/* 3D Scene Illustration */}
-              <div className="hidden sm:block">
-                <HeroTechIllustration />
-              </div>
+            {/* Tier 2: Live Vertical Video-Reel A4 Lesson Plan Showcase (Start -> Khám phá) */}
+            <div className="auth-intro-stagger" style={{ animationDelay: "160ms" }}>
+              <LessonShowcaseTicker />
             </div>
           </div>
 
-          {/* Bottom Row: 4 Bento Feature Chips */}
-          <div className="auth-bento-wrap mt-3 sm:mt-4 pt-2.5 sm:pt-3 border-t border-white/15">
-            <FeatureChipsRow />
-          </div>
-        </div>
+          {/* ── CENTER COLUMN: Single Pure White Login Card (Clean, Zero Demo Cursor) ── */}
+          <div className="auth-editorial-card auth-intro-card relative z-20 flex w-full flex-col justify-center overflow-hidden rounded-2xl border border-slate-200/90 bg-white p-6 sm:p-7 shadow-[0_14px_40px_-14px_rgba(15,23,42,0.1)] lg:self-center lg:my-5">
+            {/* Header */}
+            <div className="mb-5 text-center">
+              <h2 className="text-xl sm:text-[22px] font-bold tracking-normal text-slate-900 leading-snug">
+                {title}
+              </h2>
+              <p className="mt-1 text-xs sm:text-[13px] font-medium leading-relaxed text-slate-500">
+                {subtitle}
+              </p>
+            </div>
 
-        {/* ── RIGHT LOGIN CARD PANEL ── */}
-        <div className="auth-login-card relative z-20 flex min-w-0 w-full flex-col justify-center rounded-[22px] bg-white p-5 sm:p-6 lg:w-[420px] xl:w-[440px] shadow-[0_16px_40px_rgba(2,12,45,0.18)]">
-          {/* Shaded 3D Pale-Blue Watermark at top-right of login card */}
-          <svg aria-hidden="true" className="pointer-events-none absolute right-3 top-3 h-[85px] w-[95px] text-blue-200/50" viewBox="0 0 100 85" fill="none">
-            <defs>
-              <linearGradient id="wmBookL" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#bfdbfe" stopOpacity="0.75" />
-                <stop offset="100%" stopColor="#dbeafe" stopOpacity="0.3" />
-              </linearGradient>
-              <linearGradient id="wmBookR" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#93c5fd" stopOpacity="0.8" />
-                <stop offset="100%" stopColor="#bfdbfe" stopOpacity="0.35" />
-              </linearGradient>
-              <linearGradient id="wmCap" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stopColor="#93c5fd" stopOpacity="0.85" />
-                <stop offset="100%" stopColor="#60a5fa" stopOpacity="0.45" />
-              </linearGradient>
-            </defs>
-            {/* Open Book Left & Right Pages */}
-            <path d="M12 55 Q30 45 50 52 L50 30 Q30 22 12 30 Z" fill="url(#wmBookL)" />
-            <path d="M88 55 Q70 45 50 52 L50 30 Q70 22 88 30 Z" fill="url(#wmBookR)" />
-            <path d="M12 55 L50 52 L88 55 L88 58 L50 55 L12 58 Z" fill="#93c5fd" opacity="0.5" />
-            {/* Mortarboard Graduation Cap Hovering Above */}
-            <path d="M60 22 C60 29 84 29 84 22 Z" fill="#60a5fa" opacity="0.6" />
-            <polygon points="72,7 94,17 72,25 50,17" fill="url(#wmCap)" stroke="#93c5fd" strokeWidth="0.8" />
-            <circle cx="72" cy="16" r="1.5" fill="#facc15" />
-            <path d="M72 16 C80 18 86 22 87 29" stroke="#facc15" strokeWidth="1.2" strokeLinecap="round" fill="none" />
-            <circle cx="87" cy="30" r="1.5" fill="#eab308" />
-          </svg>
-
-          {/* Header */}
-          <div className="auth-card-header relative z-10 mb-5 text-center">
-            <h2 className="text-2xl sm:text-[26px] font-black tracking-tight text-slate-900 leading-tight">
-              {title}
-            </h2>
-            <p className="mt-1 text-xs sm:text-[13px] font-medium leading-relaxed text-slate-500">
-              {subtitle}
-            </p>
-          </div>
-
-          {/* Method Tabs Switcher (Email / Số điện thoại) */}
-          <div className="auth-method-tabs mb-5 grid grid-cols-2 rounded-xl bg-slate-100 p-1 border border-slate-200/60 text-xs sm:text-sm font-bold">
-            <button
-              type="button"
-              className={`auth-tab-btn flex min-h-[44px] items-center justify-center gap-2 rounded-lg transition-all active:scale-[0.98] ${
-                authMethod === "email"
-                  ? "bg-white text-blue-700 shadow-sm"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-              onClick={() => {
-                setAuthMethod("email");
-                setError("");
-                setMessage("");
-              }}
-            >
-              <MailIcon className="h-4 w-4" />
-              <span>Email</span>
-            </button>
-            <button
-              type="button"
-              className={`auth-tab-btn flex min-h-[44px] items-center justify-center gap-2 rounded-lg transition-all active:scale-[0.98] ${
-                authMethod === "phone"
-                  ? "bg-white text-blue-700 shadow-sm"
-                  : "text-slate-500 hover:text-slate-900"
-              }`}
-              onClick={() => {
-                setAuthMethod("phone");
-                setError("");
-                setMessage("");
-              }}
-            >
-              <PhoneIcon className="h-4 w-4" />
-              <span>Số điện thoại</span>
-            </button>
-          </div>
+            {/* Method Tabs Switcher (Email / Số điện thoại) */}
+            <div className="mb-5 grid grid-cols-2 rounded-xl border border-slate-200/70 bg-slate-100 p-1 text-xs sm:text-sm font-semibold">
+              <button
+                type="button"
+                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg transition-all active:scale-[0.98] ${
+                  authMethod === "email"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-500 hover:text-slate-900"
+                }`}
+                onClick={() => {
+                  setAuthMethod("email");
+                  setError("");
+                  setMessage("");
+                }}
+              >
+                <MailIcon className="h-4 w-4" />
+                <span>Email</span>
+              </button>
+              <button
+                type="button"
+                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg transition-all active:scale-[0.98] ${
+                  authMethod === "phone"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-500 hover:text-slate-900"
+                }`}
+                onClick={() => {
+                  setAuthMethod("phone");
+                  setError("");
+                  setMessage("");
+                }}
+              >
+                <PhoneIcon className="h-4 w-4" />
+                <span>Số điện thoại</span>
+              </button>
+            </div>
 
           {/* Form Fields: EMAIL FLOW */}
           {authMethod === "email" ? (
@@ -1605,15 +1550,15 @@ export function AuthPanel({
               ) : null}
 
               <label className="block text-left">
-                <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-600">
                   Email
                 </span>
                 <div className="relative">
-                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
+                  <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500">
                     <MailIcon className="h-4 w-4" />
                   </span>
                   <input
-                    className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 min-h-[44px] transition-all"
+                    className="w-full rounded-xl border border-slate-300/85 bg-white py-2.5 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 min-h-[44px] transition-all"
                     type="email"
                     placeholder="email@example.com"
                     value={email}
@@ -1624,15 +1569,15 @@ export function AuthPanel({
 
               {mode !== "reset" ? (
                 <label className="block text-left">
-                  <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-600">
                     Mật khẩu
                   </span>
                   <div className="relative">
-                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
+                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500">
                       <LockIcon className="h-4 w-4" />
                     </span>
                     <input
-                      className="w-full rounded-xl border border-slate-200 bg-white py-2.5 pl-10 pr-11 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 min-h-[44px] transition-all"
+                      className="w-full rounded-xl border border-slate-300/85 bg-white py-2.5 pl-10 pr-11 text-sm text-slate-900 placeholder:text-slate-500 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 min-h-[44px] transition-all"
                       type={passwordVisible ? "text" : "password"}
                       placeholder="Nhập mật khẩu"
                       value={password}
@@ -1640,7 +1585,7 @@ export function AuthPanel({
                     />
                     <button
                       type="button"
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 transition-colors"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800 transition-colors"
                       onClick={() => setPasswordVisible((c) => !c)}
                       aria-label={passwordVisible ? "Ẩn mật khẩu" : "Hiện mật khẩu"}
                     >
@@ -1692,14 +1637,22 @@ export function AuthPanel({
                 </div>
               ) : null}
 
-              {/* Primary Blue Action Button */}
+              {/* Primary Action Button (flips to Emerald on Outro) */}
               <button
                 type="submit"
-                className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-600/30 hover:from-blue-700 hover:to-blue-800 active:scale-[0.985] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                disabled={isSubmitting || (mode === "register" && !acceptedPolicy)}
+                className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-md active:scale-[0.985] transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                  isTransitioningOut
+                    ? "bg-emerald-600 shadow-emerald-600/30"
+                    : "bg-gradient-to-r from-blue-600 to-blue-700 shadow-blue-600/30 hover:from-blue-700 hover:to-blue-800"
+                }`}
+                disabled={
+                  isSubmitting ||
+                  isTransitioningOut ||
+                  (mode === "register" && !acceptedPolicy)
+                }
               >
-                <span>{isSubmitting ? "Đang xử lý..." : title}</span>
-                <span className="text-base">&rarr;</span>
+                <span>{isTransitioningOut ? "✓ Chào mừng vào EduPlan AI" : isSubmitting ? "Đang xử lý..." : title}</span>
+                {!isTransitioningOut ? <span className="text-base">&rarr;</span> : null}
               </button>
 
               {/* Divider HOẶC */}
@@ -1709,7 +1662,7 @@ export function AuthPanel({
                     <div className="absolute inset-0 flex items-center">
                       <div className="w-full border-t border-slate-200" />
                     </div>
-                    <span className="relative bg-white px-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    <span className="relative bg-white px-3 text-[11px] font-bold uppercase tracking-wider text-slate-500">
                       HOẶC
                     </span>
                   </div>
@@ -1717,7 +1670,7 @@ export function AuthPanel({
                   {/* Google Button */}
                   <button
                     type="button"
-                    className="auth-google-btn inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 active:scale-[0.985] shadow-2xs transition-all disabled:opacity-50"
+                    className="auth-google-btn inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-slate-300/85 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 hover:border-slate-400 active:scale-[0.985] shadow-sm transition-all disabled:opacity-50"
                     disabled={isSubmitting}
                     onClick={handleGoogleLogin}
                   >
@@ -1788,11 +1741,15 @@ export function AuthPanel({
 
               <button
                 type="submit"
-                className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 px-5 py-3 text-sm font-bold text-white shadow-md shadow-blue-600/30 hover:from-blue-700 hover:to-blue-800 active:scale-[0.985] transition-all disabled:opacity-50"
-                disabled={isSubmitting}
+                className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold text-white shadow-md active:scale-[0.985] transition-all disabled:opacity-50 ${
+                  isTransitioningOut
+                    ? "bg-emerald-600 shadow-emerald-600/30"
+                    : "bg-gradient-to-r from-blue-600 to-blue-700 shadow-blue-600/30 hover:from-blue-700 hover:to-blue-800"
+                }`}
+                disabled={isSubmitting || isTransitioningOut}
               >
-                <span>{isSubmitting ? "Đang xử lý..." : "Đăng nhập"}</span>
-                <span className="text-base">&rarr;</span>
+                <span>{isTransitioningOut ? "✓ Chào mừng vào EduPlan AI" : isSubmitting ? "Đang xử lý..." : "Đăng nhập"}</span>
+                {!isTransitioningOut ? <span className="text-base">&rarr;</span> : null}
               </button>
 
               <div className="auth-divider relative my-2 flex items-center justify-center">
@@ -1806,7 +1763,7 @@ export function AuthPanel({
 
               <button
                 type="button"
-                className="auth-google-btn inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 active:scale-[0.985] shadow-2xs transition-all disabled:opacity-50"
+                className="auth-google-btn inline-flex min-h-[44px] w-full items-center justify-center gap-2.5 rounded-xl border border-slate-200/90 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 active:scale-[0.985] shadow-sm transition-all disabled:opacity-50"
                 disabled={isSubmitting}
                 onClick={handleGoogleLogin}
               >
@@ -1884,7 +1841,7 @@ export function AuthPanel({
                   Mã code khôi phục (6 số)
                 </span>
                 <input
-                  className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-4 font-mono tracking-widest text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 min-h-[44px] transition-all"
+                  className="w-full rounded-xl border border-slate-200 bg-white py-2.5 px-4 font-mono tracking-widest text-sm text-slate-900 placeholder:text-slate-400 placeholder:font-sans placeholder:tracking-normal focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-500/10 min-h-[44px] transition-all"
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
@@ -2066,10 +2023,10 @@ export function AuthPanel({
           </div>
 
           {/* Legal statement footer */}
-          <p className="auth-legal-note mt-4 text-center text-[11px] leading-relaxed text-slate-400">
+          <p className="mt-4 text-center text-[11.5px] leading-relaxed text-slate-600">
             Khi sử dụng EduPlan AI, bạn đồng ý với{" "}
             <button
-              className="font-bold text-blue-600 hover:underline"
+              className="font-semibold text-brand-600 hover:underline"
               type="button"
               onClick={() => setPolicyTitle("Điều khoản sử dụng")}
             >
@@ -2077,7 +2034,7 @@ export function AuthPanel({
             </button>{" "}
             và{" "}
             <button
-              className="font-bold text-blue-600 hover:underline"
+              className="font-semibold text-brand-600 hover:underline"
               type="button"
               onClick={() => setPolicyTitle("Chính sách bảo mật")}
             >
@@ -2086,7 +2043,19 @@ export function AuthPanel({
             .
           </p>
         </div>
-      </div>
+
+        {/* ── RIGHT COLUMN (STRICTLY 2/3 WIDTH OF LOGIN): Frameless Full-Height Natural News Stream ── */}
+        <div className="auth-intro-stagger flex w-full items-center lg:self-stretch" style={{ animationDelay: "210ms" }}>
+          <EducationNewsReel />
+        </div>
+        </div>
+      </main>
+      )}
+
+      {/* ── 3. ULTRA-MINIMAL SINGLE-LINE FLAT FOOTER ── */}
+      <footer className="auth-editorial-footer w-full border-t border-slate-200/75 bg-white/80 py-3 text-center text-xs font-medium text-slate-500">
+        © {currentYear} EduPlan AI · Trợ lý soạn kế hoạch bài dạy tiểu học · Chuẩn GDPT 2018
+      </footer>
     </div>
   );
 }

@@ -73,20 +73,32 @@ export function buildTeacherGuidePeriodAllocationHint(input: Pick<LessonInput, "
 /**
  * Tạo đoạn chỉ dẫn phân vai giữa SGV (chốt mục tiêu & chuẩn kiến thức)
  * và Cấu hình nâng cao của GV (quyết định hình thức tổ chức & phân hóa HS khá/giỏi).
+ * Nếu có nội dung SGV trích xuất thực tế (teacherGuideText), đính kèm trực tiếp làm kênh tham chiếu sư phạm.
  */
-export function buildTeacherGuidePromptSection(input: LessonInput): string {
+export function buildTeacherGuidePromptSection(
+  input: LessonInput,
+  teacherGuideText?: string,
+): string {
   if (!input.useTeacherGuide) {
     return "";
   }
 
   const ref = resolveTeacherGuideReference(input);
+  const resolvedSgvText = (teacherGuideText ?? input.teacherGuideContext ?? "").trim();
   const lines = [
     `[THAM KHẢO SÁCH GIÁO VIÊN TỰ ĐỘNG]`,
     `- Tài liệu đối chiếu: ${ref.bookTitle} — Bài: ${ref.lessonTitle}.`,
-    `- Vai trò của SGV (Phần CỨNG - không được sai): Chốt đúng Yêu cầu cần đạt, trọng tâm kiến thức, phân bổ nội dung từng tiết, ngữ liệu chuẩn và lưu ý sư phạm của bài học; tuyệt đối không tự bịa thêm ngữ liệu ngoài SGK và không bỏ sót bất kỳ ý bài tập/câu hỏi/hình ảnh nào trong SGK.`,
+    `- Vai trò của SGV (Phần CỨNG - không được sai): Chốt đúng Yêu cầu cần đạt, trọng tâm kiến thức, phân bổ nội dung từng tiết, đáp án chuẩn, ngữ liệu chuẩn và lưu ý lỗi sai thường gặp của học sinh trong SGV; tuyệt đối không tự bịa thêm ngữ liệu ngoài SGK và không bỏ sót bất kỳ ý bài tập/câu hỏi/hình ảnh nào trong SGK.`,
     `- Vai trò của Cấu hình nâng cao (Phần MỀM - linh hoạt): Dựa trên yêu cầu riêng của giáo viên và cơ sở vật chất thực tế của lớp để thiết kế hình thức tổ chức sinh động (trò chơi, thảo luận nhóm, câu hỏi mở rộng phân hóa học sinh khá/giỏi) mà không làm sai lệch mục tiêu SGV.`,
     buildTeacherGuidePeriodAllocationHint(input),
   ];
+
+  if (resolvedSgvText) {
+    lines.push(
+      `[NỘI DUNG TRÍCH TỪ CÁC TRANG SÁCH GIÁO VIÊN (SGV) THỰC TẾ CỦA BÀI HỌC — DÙNG ĐỂ CHỐT MỤC TIÊU, PHÂN BỔ TIẾT, ĐÁP ÁN VÀ LƯU Ý SƯ PHẠM; KHÔNG TỰ ĐƯA CHỮ SGV THÀNH NGỮ LIỆU SGK]`,
+      resolvedSgvText.slice(0, 9500),
+    );
+  }
 
   return lines.join("\n");
 }

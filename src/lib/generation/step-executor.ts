@@ -268,7 +268,8 @@ async function executeSourcePreparationStep(job: GenerationJob, owner: string) {
   const persistedInput = await requiredInputArtifact(job.id);
   const input = lessonInputFromPersisted(persistedInput);
   const ocr = await requiredOcrArtifact(job.id);
-  const sourceContext = await prepareStagedSourceContext(input, ocr.sourceHashes, ocr.text);
+  const plan = job.quotaReservation?.plan === "plus" ? "plus" : "free";
+  const sourceContext = await prepareStagedSourceContext(input, ocr.sourceHashes, ocr.text, { plan });
   await writeGenerationJobArtifact(job.id, { kind: "source-context" }, sourceContext);
   await updateWithLeaseOrThrow(job.id, job.uid, owner, {
     status: "waiting_next_step",
@@ -281,9 +282,12 @@ async function executeSourcePreparationStep(job: GenerationJob, owner: string) {
 
 async function executeBlueprintStep(job: GenerationJob, owner: string) {
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const baseInput = lessonInputFromPersisted(persistedInput);
   const ocr = await requiredOcrArtifact(job.id);
   const sourceContext = await requiredSourceContext(job.id);
+  const input = sourceContext.teacherGuide?.text
+    ? { ...baseInput, teacherGuideContext: sourceContext.teacherGuide.text }
+    : baseInput;
   const strategy = getPlanModelStrategy(job.quotaReservation?.plan || "free");
   const blueprint = await generateStagedBlueprint(input, ocr.text, sourceContext, strategy);
   await writeGenerationJobArtifact(job.id, { kind: "blueprint" }, blueprint);
@@ -298,7 +302,14 @@ async function executeBlueprintStep(job: GenerationJob, owner: string) {
 
 async function executePeriodGenerationStep(job: GenerationJob, owner: string) {
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const baseInput = lessonInputFromPersisted(persistedInput);
+  let input = baseInput;
+  if (baseInput.useTeacherGuide && !baseInput.teacherGuideContext?.trim()) {
+    const sourceContext = await readGenerationJobArtifact<StagedSourceContext>(job.id, { kind: "source-context" });
+    if (sourceContext?.payload?.teacherGuide?.text) {
+      input = { ...baseInput, teacherGuideContext: sourceContext.payload.teacherGuide.text };
+    }
+  }
   const total = Math.max(1, Number(input.periods || 1));
   const position = Math.min(Math.max(0, job.stageCursor.position), total);
 

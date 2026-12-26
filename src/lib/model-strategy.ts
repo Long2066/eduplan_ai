@@ -10,7 +10,7 @@ export type SubscriptionPlan = "free" | "plus";
 export type LegacySubscriptionPlan = SubscriptionPlan | "pro";
 export type AiProvider = "openai" | "openrouter" | "gateway";
 export type AiStage = "blueprint" | "detail" | "repair";
-export type OpenAiReasoningEffort = "minimal" | "low" | "medium" | "high";
+export type OpenAiReasoningEffort = "none" | "minimal" | "low" | "medium" | "high";
 
 export type AiStageStrategy = {
   stage: AiStage;
@@ -70,7 +70,13 @@ export function normalizeSubscriptionPlan(value: unknown): SubscriptionPlan {
 }
 
 function reasoningEffort(value: string | undefined, fallback: OpenAiReasoningEffort): OpenAiReasoningEffort {
-  return value === "minimal" || value === "low" || value === "medium" || value === "high" ? value : fallback;
+  return value === "none" || value === "minimal" || value === "low" || value === "medium" || value === "high" ? value : fallback;
+}
+
+function isUsableGatewayTextModel(model?: string): boolean {
+  const trimmed = String(model || "").trim();
+  if (!trimmed) return false;
+  return !/^(?:gpt-image|dall-e|imagen|gemini-[0-9.]+-flash-image)/i.test(trimmed);
 }
 
 function positiveInteger(value: string | undefined, fallback: number) {
@@ -118,18 +124,30 @@ export function getPlanModelStrategy(planValue: unknown, options?: { gateway?: A
 
     if (plan === "free") {
       const freeModel = gateway.freeModel || "gemini-3.5-flash-lite";
+      const explicitGwFallback = gateway.freeFallbackModel?.trim();
+      const useExplicitGwFallback = Boolean(explicitGwFallback && explicitGwFallback !== freeModel);
+      const ocrFastCandidate = gateway.freeOcrModel?.trim();
+      const fastGwModel = useExplicitGwFallback
+        ? explicitGwFallback!
+        : (isUsableGatewayTextModel(ocrFastCandidate) && ocrFastCandidate !== freeModel ? ocrFastCandidate : undefined);
+      const useFastGw = Boolean(fastGwModel);
+      const fbProvider: AiProvider | undefined = useFastGw ? "gateway" : (isGatewayOnly ? undefined : "openai");
+      const fbModel = useFastGw ? fastGwModel : (isGatewayOnly ? undefined : defaultOpenAiFallback);
+      const repairFbModel = useExplicitGwFallback ? freeModel : (useFastGw ? fastGwModel : (isGatewayOnly ? undefined : "gpt-5.6-terra"));
       return {
         plan,
         blueprint: {
           stage: "blueprint",
           provider: "gateway",
-          model: freeModel,
-          fallbackProvider: isGatewayOnly ? undefined : "openai",
-          fallbackModel: isGatewayOnly ? undefined : defaultOpenAiFallback,
+          model: useExplicitGwFallback ? explicitGwFallback! : freeModel,
+          fallbackProvider: useExplicitGwFallback ? "gateway" : fbProvider,
+          fallbackModel: useExplicitGwFallback ? freeModel : fbModel,
+          fallbackReasoningEffort: "low",
+          fallbackTimeoutMs: 95_000,
           temperature: 0.35,
-          reasoningEffort: "low",
+          reasoningEffort: "none",
           timeoutMs: 90_000,
-          maxOutputTokens: 12_000,
+          maxOutputTokens: 10_000,
           gatewayBaseUrl,
           gatewayApiKey,
         },
@@ -137,11 +155,14 @@ export function getPlanModelStrategy(planValue: unknown, options?: { gateway?: A
           stage: "detail",
           provider: "gateway",
           model: freeModel,
-          fallbackProvider: isGatewayOnly ? undefined : "openai",
-          fallbackModel: isGatewayOnly ? undefined : defaultOpenAiFallback,
+          fallbackProvider: fbProvider,
+          fallbackModel: fbModel,
+          fallbackReasoningEffort: "low",
+          fallbackTimeoutMs: 95_000,
+          fallbackMaxOutputTokens: 14_000,
           temperature: 0.6,
           reasoningEffort: "low",
-          timeoutMs: 90_000,
+          timeoutMs: 145_000,
           maxOutputTokens: 16_000,
           gatewayBaseUrl,
           gatewayApiKey,
@@ -149,12 +170,13 @@ export function getPlanModelStrategy(planValue: unknown, options?: { gateway?: A
         repair: {
           stage: "repair",
           provider: "gateway",
-          model: freeModel,
-          fallbackProvider: isGatewayOnly ? undefined : "openai",
-          fallbackModel: isGatewayOnly ? undefined : "gpt-5.6-terra",
+          model: useExplicitGwFallback ? explicitGwFallback! : freeModel,
+          fallbackProvider: fbProvider,
+          fallbackModel: repairFbModel,
+          fallbackReasoningEffort: "low",
           temperature: 0.35,
-          reasoningEffort: "low",
-          timeoutMs: 60_000,
+          reasoningEffort: "none",
+          timeoutMs: 85_000,
           maxOutputTokens: 12_000,
           gatewayBaseUrl,
           gatewayApiKey,
@@ -164,18 +186,29 @@ export function getPlanModelStrategy(planValue: unknown, options?: { gateway?: A
 
     // Plus plan through Gateway
     const plusModel = gateway.plusModel || "gpt-5.6-terra";
+    const explicitPlusFallback = gateway.plusFallbackModel?.trim();
+    const useExplicitPlusFallback = Boolean(explicitPlusFallback && explicitPlusFallback !== plusModel);
+    const plusOcrFastCandidate = (gateway.plusOcrModel || gateway.freeOcrModel || "").trim();
+    const fastPlusGwModel = useExplicitPlusFallback
+      ? explicitPlusFallback!
+      : (isUsableGatewayTextModel(plusOcrFastCandidate) && plusOcrFastCandidate !== plusModel ? plusOcrFastCandidate : undefined);
+    const useFastPlusGw = Boolean(fastPlusGwModel);
+    const plusFbProvider: AiProvider | undefined = useFastPlusGw ? "gateway" : (isGatewayOnly ? undefined : "openai");
+    const plusFbModel = useFastPlusGw ? fastPlusGwModel : (isGatewayOnly ? undefined : (gateway.openaiPlusModel || "gpt-5.6-terra"));
     return {
       plan,
       blueprint: {
         stage: "blueprint",
         provider: "gateway",
-        model: plusModel,
-        fallbackProvider: isGatewayOnly ? undefined : "openai",
-        fallbackModel: isGatewayOnly ? undefined : (gateway.openaiPlusModel || "gpt-5.6-terra"),
+        model: useExplicitPlusFallback ? explicitPlusFallback! : plusModel,
+        fallbackProvider: useExplicitPlusFallback ? "gateway" : plusFbProvider,
+        fallbackModel: useExplicitPlusFallback ? plusModel : plusFbModel,
+        fallbackReasoningEffort: "low",
+        fallbackTimeoutMs: 95_000,
         temperature: 0.35,
-        reasoningEffort: "low",
-        timeoutMs: 130_000,
-        maxOutputTokens: 12_000,
+        reasoningEffort: "none",
+        timeoutMs: 95_000,
+        maxOutputTokens: 10_000,
         gatewayBaseUrl,
         gatewayApiKey,
       },
@@ -183,11 +216,14 @@ export function getPlanModelStrategy(planValue: unknown, options?: { gateway?: A
         stage: "detail",
         provider: "gateway",
         model: plusModel,
-        fallbackProvider: isGatewayOnly ? undefined : "openai",
-        fallbackModel: isGatewayOnly ? undefined : (gateway.openaiPlusModel || "gpt-5.6-terra"),
+        fallbackProvider: plusFbProvider,
+        fallbackModel: plusFbModel,
+        fallbackReasoningEffort: "low",
+        fallbackTimeoutMs: 95_000,
+        fallbackMaxOutputTokens: 14_000,
         temperature: 0.6,
         reasoningEffort: "low",
-        timeoutMs: 130_000,
+        timeoutMs: 150_000,
         maxOutputTokens: 16_000,
         gatewayBaseUrl,
         gatewayApiKey,
@@ -195,12 +231,13 @@ export function getPlanModelStrategy(planValue: unknown, options?: { gateway?: A
       repair: {
         stage: "repair",
         provider: "gateway",
-        model: plusModel,
-        fallbackProvider: isGatewayOnly ? undefined : "openai",
-        fallbackModel: isGatewayOnly ? undefined : "gpt-5.6-terra",
+        model: useExplicitPlusFallback ? explicitPlusFallback! : plusModel,
+        fallbackProvider: plusFbProvider,
+        fallbackModel: useExplicitPlusFallback ? plusModel : plusFbModel,
+        fallbackReasoningEffort: "low",
         temperature: 0.45,
-        reasoningEffort: "low",
-        timeoutMs: 90_000,
+        reasoningEffort: "none",
+        timeoutMs: 85_000,
         maxOutputTokens: 12_000,
         gatewayBaseUrl,
         gatewayApiKey,

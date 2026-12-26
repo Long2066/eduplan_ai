@@ -1,25 +1,23 @@
 import { NextResponse } from "next/server";
-import { getFirebaseDb } from "@/lib/firebase-admin";
+import { getHeaderLedWithAuto48hRefresh } from "@/lib/header-led-service";
+import { DEFAULT_HEADER_LED_CONFIG } from "@shared/header-led-contract";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
-const defaultLed = {
-  enabled: true,
-  messages: [
-    "EduPlan AI chào mừng thầy cô đến với công cụ soạn giáo án thông minh",
-    "Tạo giáo án chuẩn CV2345 nhanh chóng, rõ hoạt động giáo viên và học sinh",
-    "Xuất Word giữ định dạng đẹp, tiện chỉnh sửa và lưu trữ",
-    "Dữ liệu giáo án được lưu trong 7 ngày, dễ mở lại khi cần",
-  ],
-  durationSeconds: 18,
-  theme: "blue",
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
 };
 
 export async function GET() {
   try {
-    const snapshot = await getFirebaseDb().collection("app_settings").doc("header_led").get();
-    return NextResponse.json({ led: { ...defaultLed, ...(snapshot.data() || {}) } });
+    const led = await getHeaderLedWithAuto48hRefresh();
+    return NextResponse.json({ led }, { headers: NO_STORE_HEADERS });
   } catch {
-    return NextResponse.json({ led: defaultLed });
+    return NextResponse.json(
+      { led: DEFAULT_HEADER_LED_CONFIG },
+      { headers: NO_STORE_HEADERS },
+    );
   }
 }

@@ -50,6 +50,20 @@ export function visibleAuditChecks(checks?: string[]): string[] {
   return (checks || []).map(cleanAuditCheck).filter(Boolean);
 }
 
+export function humanizeAuditIssue(rawIssue: string): string {
+  return String(rawIssue || "")
+    .replace(/^\[?[A-Z]{2,8}(?:-[A-Z0-9]+){1,4}\]?\s*[:：]?\s*/i, "")
+    .replace(/\bexpectedAnswer\b/g, "đáp án dự kiến")
+    .replace(/\bteacherActions\/studentActions\b/g, "hoạt động của giáo viên và học sinh")
+    .replace(/\bteacherActions\b/g, "hoạt động của giáo viên")
+    .replace(/\bstudentActions\b/g, "hoạt động của học sinh")
+    .replace(/\bacceptableResponses\b/g, "câu trả lời chấp nhận được")
+    .replace(/\blearningProducts\b/g, "sản phẩm học tập")
+    .replace(/\bsuccessCriteria\b/g, "tiêu chí đánh giá")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function groupAuditIssues(issues?: string[]): AuditIssueGroup[] {
   const groups = new Map<string, AuditIssueGroup>();
 
@@ -58,7 +72,8 @@ export function groupAuditIssues(issues?: string[]): AuditIssueGroup[] {
     if (!issue) continue;
     const periodMatch = issue.match(/^Tiết\s+(\d+)\s*:\s*(.+)$/i);
     const periodNumber = periodMatch ? Number(periodMatch[1]) : undefined;
-    const message = (periodMatch?.[2] || issue).trim();
+    const message = humanizeAuditIssue((periodMatch?.[2] || issue).trim());
+    if (!message) continue;
     const key = periodNumber ? `period-${periodNumber}` : "general";
     const existing = groups.get(key) || {
       periodNumber,

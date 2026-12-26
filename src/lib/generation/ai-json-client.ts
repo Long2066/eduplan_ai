@@ -125,7 +125,10 @@ export function normalizeOpenAiFetchError(
   return message;
 }
 
-async function readChatCompletionResponse(response: Response): Promise<{
+async function readChatCompletionResponse(
+  response: Response,
+  onChunkReceived?: () => void,
+): Promise<{
   status?: string;
   error?: unknown;
   choices?: Array<{ message?: { content?: string; refusal?: unknown }; finish_reason?: string }>;
@@ -133,6 +136,7 @@ async function readChatCompletionResponse(response: Response): Promise<{
 }> {
   const contentType = response.headers?.get?.("content-type")?.toLowerCase() || "";
   if (!contentType.includes("text/event-stream") || !response.body) {
+    onChunkReceived?.();
     return (await response.json()) as {
       status?: string;
       error?: unknown;
@@ -166,7 +170,7 @@ async function readChatCompletionResponse(response: Response): Promise<{
         error?: unknown;
         usage?: Record<string, unknown>;
         choices?: Array<{
-          delta?: { content?: string; refusal?: unknown };
+          delta?: { content?: string; refusal?: unknown; reasoning_content?: string };
           message?: { content?: string; refusal?: unknown };
           finish_reason?: string | null;
         }>;
@@ -180,13 +184,16 @@ async function readChatCompletionResponse(response: Response): Promise<{
       else if (choice?.message?.refusal) refusal = choice.message.refusal;
       if (choice?.finish_reason) finishReason = choice.finish_reason;
     } catch {
-      // Ignore partial or non-JSON SSE keepalive comments/chunks
+      streamError = { message: "Invalid SSE JSON payload" };
     }
   };
 
   while (!sawDone) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (value && value.byteLength > 0) {
+      onChunkReceived?.();
+    }
     buffer += decoder.decode(value, { stream: true });
     const lines = buffer.split("\n");
     buffer = lines.pop() || "";
@@ -205,7 +212,7 @@ async function readChatCompletionResponse(response: Response): Promise<{
     ...(streamError ? { error: streamError } : {}),
     choices: [{
       message: { content, ...(refusal ? { refusal } : {}) },
-      finish_reason: finishReason || (content ? "stop" : undefined),
+      finish_reason: finishReason || undefined,
     }],
     ...(usage ? { usage } : {}),
   };
@@ -239,14 +246,16 @@ export async function fetchAiJsonContent(
       ? Boolean(policy.useFallback && attempts.length > 1)
       : selectedIndex > 0;
     const apiKey = selected.provider === "openrouter"
-      ? process.env.OPENROUTER_API_KEY
+      ? (process.env.OPENROUTER_API_KEY || "")
       : selected.provider === "gateway"
-        ? (selected.gatewayApiKey || process.env.NINEROUTER_API_KEY || "sk-30291fde1e5baa54-rmony8-33298b25")
-        : (getCachedAiGatewaySettings().openaiApiKey || process.env.OPENAI_API_KEY);
+        ? (selected.gatewayApiKey || getCachedAiGatewaySettings().apiKey || process.env.NINEROUTER_API_KEY || "")
+        : (getCachedAiGatewaySettings().openaiApiKey || process.env.OPENAI_API_KEY || "");
     if (!apiKey) {
       throw new Error(selected.provider === "openrouter"
         ? "Thiếu OPENROUTER_API_KEY trong file .env."
-        : "Thiếu OPENAI_API_KEY trong file .env.");
+        : selected.provider === "gateway"
+          ? "Thiếu AI Gateway API key trong cấu hình Admin hoặc NINEROUTER_API_KEY."
+          : "Thiếu OPENAI_API_KEY trong file .env.");
     }
     const configuredRetries = selected.provider === "openrouter"
       ? openRouterTransientRetries()
@@ -268,6 +277,7 @@ export async function fetchAiJsonContent(
         ? Math.min(openRouterMaxTokens(selected.stage), maxOutputTokens || 16_000)
         : undefined;
       const useGatewayStream = selected.provider === "gateway";
+      const supportsCustomTemperature = !/^gpt-[56]|^o[134]/i.test(selected.model);
       const requestBody = useResponsesApi
         ? buildOpenAiResponsesJsonRequest(selected, messages)
         : {
@@ -279,15 +289,32 @@ export async function fetchAiJsonContent(
               provider: openRouterProviderPreferences(),
             } : (maxOutputTokens ? { max_tokens: maxOutputTokens } : {})),
             ...(selected.reasoningEffort ? { reasoning_effort: selected.reasoningEffort } : (selected.provider === "gateway" ? { reasoning_effort: "low" } : {})),
-            temperature: selected.temperature,
+            ...(supportsCustomTemperature ? { temperature: selected.temperature } : {}),
             messages,
           };
       const controller = new AbortController();
       let requestTimedOut = false;
-      const timeout = setTimeout(() => {
+      const hardTimeoutMs = Math.min(requestTimeoutMs, remainingBeforeAttempt);
+      const idleTimeoutMs = useGatewayStream
+        ? Math.min(55_000, hardTimeoutMs)
+        : hardTimeoutMs;
+
+      const hardTimer = setTimeout(() => {
         requestTimedOut = true;
         controller.abort();
-      }, requestTimeoutMs);
+      }, hardTimeoutMs);
+
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const resetIdleTimer = () => {
+        if (!useGatewayStream) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          requestTimedOut = true;
+          controller.abort();
+        }, idleTimeoutMs);
+      };
+      resetIdleTimer();
+
       const startedAt = Date.now();
       try {
         const headers: Record<string, string> = {
@@ -314,16 +341,15 @@ export async function fetchAiJsonContent(
           signal: abortSignalForRequest(controller),
         });
         if (response.ok) {
+          resetIdleTimer();
           const data = useResponsesApi
             ? ((await response.json()) as {
                 status?: string;
                 choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
                 usage?: Record<string, unknown>;
               })
-            : await readChatCompletionResponse(response);
-          const completionError = policy?.singleAttempt
-            ? aiResponseCompletionError(data, useResponsesApi, selected.maxOutputTokens)
-            : null;
+            : await readChatCompletionResponse(response, resetIdleTimer);
+          const completionError = aiResponseCompletionError(data, useResponsesApi, selected.maxOutputTokens);
 
           if (completionError) {
             recordGenerationCall({
@@ -443,14 +469,16 @@ export async function fetchAiJsonContent(
         });
         if (generationTimedOut) throw new GenerationTimeoutError();
         lastMessage = normalizeOpenAiFetchError(error, selected.model, requestTimeoutMs, Boolean(policy?.singleAttempt));
-        const retryable = selected.provider !== "openrouter" || isOpenRouterTransientError(error);
+        const retryable = !requestTimedOut && (selected.provider !== "openrouter" || isOpenRouterTransientError(error));
         if (retryable && attempt < maxRetries
           && remainingGenerationMs() > requestTimeoutMs + GENERATION_SAVE_RESERVE_MS) {
           await waitForAiRetry(900 * (attempt + 1));
           continue;
         }
+        break;
       } finally {
-        clearTimeout(timeout);
+        clearTimeout(hardTimer);
+        if (idleTimer) clearTimeout(idleTimer);
       }
     }
     if (selectedIndex === 0) primaryMessage = lastMessage;

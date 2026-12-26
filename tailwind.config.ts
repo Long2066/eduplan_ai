@@ -5,7 +5,7 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"Inter"', "system-ui", "-apple-system", "sans-serif"],
+        sans: ['"Be Vietnam Pro"', '"Inter"', "system-ui", "-apple-system", "sans-serif"],
         serif: ['"Times New Roman"', "Times", "serif"],
       },
       colors: {

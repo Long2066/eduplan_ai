@@ -1,19 +1,33 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import { sendEmailVerification } from "firebase/auth";
 import { AuthPanel } from "@/components/auth-panel";
 import { GenerationProgressCard } from "@/components/generation-progress-card";
-import { GuideModal } from "@/components/guide-modal";
-import { IntroductionModal } from "@/components/introduction-modal";
 import { LessonForm } from "@/components/lesson-form";
 import { LessonPreview } from "@/components/lesson-preview";
 import { PedagogyAuditCard } from "@/components/pedagogy-audit-card";
 import { PreviewToolbar } from "@/components/preview-toolbar";
+import {
+  FeaturesFullScreenSection,
+  GuideFullScreenSection,
+  IntroFullScreenSection,
+  PUBLIC_SECTION_PATHS,
+  PUBLIC_SECTION_TITLES,
+  resolvePublicSectionFromPathname,
+  type PublicLandingSection,
+} from "@/components/public-nav-sections";
 import { SiteFooter } from "@/components/site-footer";
+import { StudioHeroBanner } from "@/components/studio-hero-banner";
+import type { SelectedLessonSummary } from "@/components/studio-empty-preview";
 import { type AppUser, UserMenu } from "@/components/user-menu";
 import { PlansModal } from "@/components/plans-modal";
 import { defaultLessonInput, gradeOptions, subjectOptions } from "@/lib/defaults";
+import { normalizeMathThinkingFocus } from "@/lib/thinking-development";
+import { SHOW_PLANS_MANAGEMENT_UI } from "@/lib/feature-flags";
+import { SAMPLE_DEMO_AUDIT, SAMPLE_DEMO_LESSON } from "@/lib/sample-lesson";
+import { normalizedPeriods } from "@/lib/lesson-document-model";
 import { exportLessonToDocx } from "@/lib/export-docx";
 import { accountBlockedMessage } from "@/lib/account-block";
 import { getEmailActionSettings, getFirebaseClientAuth, hasFirebaseClientConfig } from "@/lib/firebase-client";
@@ -39,12 +53,11 @@ import {
   loadEffectiveClientGenerationPipelineMode,
 } from "@/lib/generation/client-pipeline-mode";
 import { lessonNeedsAdjustment } from "@/lib/lesson-validation-status";
+import type { LiveGenerationProgressEvent } from "@/lib/generation/live-progress";
 import type { FormErrors, LessonInput, LessonPlan, LessonStyle, PedagogyAudit } from "@/types/lesson";
 
 const DRAFT_KEY = "eduplan-ai.lesson-input.v1";
 const ZALO_SUPPORT_GROUP_URL = "https://zalo.me/g/iunsqm93yttvc2wx99cq";
-const SUPPORT_PHONE = "0342733640";
-const SUPPORT_ZALO_URL = `https://zalo.me/${SUPPORT_PHONE}`;
 const VISIT_COUNTED_KEY = "__eduplanVisitCountedForLoad";
 const CLIENT_GENERATION_PIPELINE_MODE = configuredClientGenerationPipelineMode();
 
@@ -125,6 +138,10 @@ function migrateDraft(raw: unknown): LessonInput {
     specialRequest: parsed.specialRequest || "",
     allowAiInference: parsed.allowAiInference ?? defaultLessonInput.allowAiInference,
     enableDigitalCompetency: parsed.enableDigitalCompetency ?? defaultLessonInput.enableDigitalCompetency,
+    enableThinkingDevelopment: parsed.enableThinkingDevelopment ?? defaultLessonInput.enableThinkingDevelopment ?? false,
+    mathThinkingFocus: normalizeMathThinkingFocus(parsed.mathThinkingFocus),
+    useTeacherGuide: parsed.useTeacherGuide ?? defaultLessonInput.useTeacherGuide ?? true,
+    selectedLessonId: typeof parsed.selectedLessonId === "string" ? parsed.selectedLessonId : undefined,
     uploadedAssets: parsed.uploadedAssets || [],
   };
 }
@@ -147,6 +164,10 @@ function serializableDraft(input: LessonInput): LessonInput {
     specialRequest: input.specialRequest,
     allowAiInference: input.allowAiInference,
     enableDigitalCompetency: input.enableDigitalCompetency,
+    enableThinkingDevelopment: Boolean(input.enableThinkingDevelopment),
+    mathThinkingFocus: normalizeMathThinkingFocus(input.mathThinkingFocus),
+    useTeacherGuide: input.useTeacherGuide,
+    selectedLessonId: input.selectedLessonId,
     uploadedAssets: [],
   };
 }
@@ -167,11 +188,15 @@ export default function Home() {
   const [isSendingVerification, setIsSendingVerification] = useState(false);
   const [todayVisits, setTodayVisits] = useState<number | null>(null);
   const [isSupportOpen, setIsSupportOpen] = useState(false);
-  const [isIntroVisible, setIsIntroVisible] = useState(false);
-  const [isGuideVisible, setIsGuideVisible] = useState(false);
+  const [activeSection, setActiveSection] = useState<PublicLandingSection>("home");
   const [isPlansVisible, setIsPlansVisible] = useState(false);
   const [mobileTab, setMobileTab] = useState<"form" | "preview">("form");
+  const [selectedLessonSummary, setSelectedLessonSummary] = useState<SelectedLessonSummary | null>(null);
+  const [isSamplePreview, setIsSamplePreview] = useState(false);
+  const [showSgkComparison, setShowSgkComparison] = useState(false);
   const [generationJob, setGenerationJob] = useState<ClientGenerationJob | null>(null);
+  const [liveProgress, setLiveProgress] = useState<LiveGenerationProgressEvent | null>(null);
+  const [liveProgressHistory, setLiveProgressHistory] = useState<Array<LiveGenerationProgressEvent & { elapsedSeconds: number }>>([]);
   const [isCancellingGeneration, setIsCancellingGeneration] = useState(false);
   const [generationPipelineMode, setGenerationPipelineMode] = useState<"legacy" | "staged">("legacy");
   const [pipelineConfigLoaded, setPipelineConfigLoaded] = useState(
@@ -221,6 +246,18 @@ export default function Home() {
 
   useEffect(() => {
     if (!authLoaded || !user?.emailVerified) return;
+    if (typeof window !== "undefined") {
+      const initial = resolvePublicSectionFromPathname(window.location.pathname);
+      setActiveSection(initial);
+      document.title = PUBLIC_SECTION_TITLES[initial];
+    }
+
+    const onPopState = () => {
+      const next = resolvePublicSectionFromPathname(window.location.pathname);
+      setActiveSection(next);
+      document.title = PUBLIC_SECTION_TITLES[next];
+    };
+    window.addEventListener("popstate", onPopState);
 
     async function recordVisit() {
       const windowWithVisitFlag = window as typeof window & Record<typeof VISIT_COUNTED_KEY, boolean | undefined>;
@@ -237,6 +274,7 @@ export default function Home() {
     }
 
     void recordVisit();
+    return () => window.removeEventListener("popstate", onPopState);
   }, [authLoaded, user?.emailVerified]);
 
   useEffect(() => {
@@ -442,7 +480,23 @@ export default function Home() {
     setIsGenerating(true);
     setGenerationError("");
     setPedagogyAudit(null);
+    setIsSamplePreview(false);
+    setShowSgkComparison(false);
     setMobileTab("preview");
+    const genStartedAt = Date.now();
+    const initialProgressEvent: LiveGenerationProgressEvent = {
+      stage: "ocr",
+      percent: 6,
+      label: "Khởi động quy trình soạn bài EduPlan AI",
+      detail: input.uploadedAssets.length
+        ? `Đang gửi ${input.uploadedAssets.length} trang SGK cho hệ thống quét OCR...`
+        : `Đang khởi tạo ngữ liệu chuẩn cho bài ${input.lessonTitle || input.subject}...`,
+      totalPeriods: input.periods,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    };
+    setLiveProgress(initialProgressEvent);
+    setLiveProgressHistory([{ ...initialProgressEvent, elapsedSeconds: 0 }]);
     if (generationPipelineMode === "legacy") setGenerationJob(null);
     let stagedController: AbortController | null = null;
 
@@ -471,34 +525,105 @@ export default function Home() {
       }
       const response = await fetch("/api/lesson/generate", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "Idempotency-Key": requestId },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "Idempotency-Key": requestId,
+          "X-Eduplan-Stream": "1",
+        },
         body: payload,
       });
-      const responseText = await response.text();
+
       let result: {
         error?: string;
         lesson?: LessonPlan;
         pedagogyAudit?: PedagogyAudit;
       } = {};
-      if (responseText) {
-        try {
-          result = JSON.parse(responseText) as typeof result;
-        } catch {
-          const timedOut = response.status === 504 || /timeout|timed out|an error occurred/i.test(responseText);
-          result = {
-            error: response.status === 413
-              ? "Ảnh SGK vượt giới hạn dung lượng máy chủ. Vui lòng xóa bớt ảnh hoặc tải lại ảnh để hệ thống tối ưu rồi thử lại."
-              : timedOut
-                ? "Máy chủ đã hết thời gian xử lý giáo án. Lượt sử dụng không bị tính; vui lòng thử lại."
-                : `Máy chủ trả phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng tải lại trang và thử lại.`,
-          };
+
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("text/event-stream") && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let streamError = "";
+
+        const handleSseBlock = (rawBlock: string) => {
+          const lines = rawBlock.split(/\r?\n/);
+          let eventName = "message";
+          const dataLines: string[] = [];
+          for (const line of lines) {
+            if (line.startsWith("event:")) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+          if (!dataLines.length) return;
+          const rawData = dataLines.join("\n");
+          try {
+            const parsed = JSON.parse(rawData) as Record<string, unknown>;
+            if (eventName === "progress") {
+              const progressEvent = parsed as unknown as LiveGenerationProgressEvent;
+              setLiveProgress(progressEvent);
+              const elapsedSeconds = Math.max(0, Math.floor((Date.now() - genStartedAt) / 1000));
+              setLiveProgressHistory((prev) => {
+                const last = prev[prev.length - 1];
+                if (last && last.stage === progressEvent.stage && last.label === progressEvent.label) {
+                  return [...prev.slice(0, -1), { ...progressEvent, elapsedSeconds }];
+                }
+                return [...prev, { ...progressEvent, elapsedSeconds }];
+              });
+            } else if (eventName === "complete") {
+              result = parsed as typeof result;
+            } else if (eventName === "error") {
+              streamError = String(parsed.error || "Không thể tạo giáo án lúc này.");
+            }
+          } catch {
+            // Ignore malformed SSE comment/chunk
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop() || "";
+          for (const block of blocks) {
+            if (block.trim()) handleSseBlock(block);
+          }
+        }
+        if (buffer.trim()) handleSseBlock(buffer);
+        if (streamError) {
+          throw new Error(streamError);
+        }
+      } else {
+        const responseText = await response.text();
+        if (responseText) {
+          try {
+            result = JSON.parse(responseText) as typeof result;
+          } catch {
+            const timedOut = response.status === 504 || /timeout|timed out|an error occurred/i.test(responseText);
+            result = {
+              error: response.status === 413
+                ? "Ảnh SGK vượt giới hạn dung lượng máy chủ. Vui lòng xóa bớt ảnh hoặc tải lại ảnh để hệ thống tối ưu rồi thử lại."
+                : timedOut
+                  ? "Máy chủ đã hết thời gian xử lý giáo án. Lượt sử dụng không bị tính; vui lòng thử lại."
+                  : `Máy chủ trả phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng tải lại trang và thử lại.`,
+            };
+          }
+        }
+        if (!response.ok || !result.lesson) {
+          throw new Error(result.error || `Không thể tạo giáo án (HTTP ${response.status}).`);
         }
       }
-      if (!response.ok || !result.lesson) {
-        throw new Error(result.error || `Không thể tạo giáo án (HTTP ${response.status}).`);
+
+      if (!result.lesson) {
+        throw new Error(result.error || "Không nhận được giáo án hoàn chỉnh từ máy chủ. Vui lòng thử lại.");
       }
       setLesson(result.lesson);
       setPedagogyAudit(result.pedagogyAudit || null);
+      setIsSamplePreview(false);
       await loadCurrentUser();
       setToastMessage("Đã tạo và lưu giáo án vào lịch sử trong 7 ngày.");
     } catch (error) {
@@ -532,8 +657,25 @@ export default function Home() {
   function handleOpenLesson(nextLesson: LessonPlan, _lessonId: string) {
     setLesson(nextLesson);
     setPedagogyAudit(null);
+    setIsSamplePreview(false);
     setToastMessage("Đã mở giáo án từ lịch sử.");
     setMobileTab("preview");
+    navigateWorkspaceSection("home");
+  }
+
+  function handleLoadSampleLesson() {
+    setLesson(SAMPLE_DEMO_LESSON);
+    setPedagogyAudit(SAMPLE_DEMO_AUDIT);
+    setIsSamplePreview(true);
+    setShowSgkComparison(false);
+    setMobileTab("preview");
+  }
+
+  function handleCloseSampleLesson() {
+    setLesson(null);
+    setPedagogyAudit(null);
+    setIsSamplePreview(false);
+    setShowSgkComparison(false);
   }
 
   async function handleResendVerification() {
@@ -561,48 +703,44 @@ export default function Home() {
     }
   }
 
+  function navigateWorkspaceSection(section: PublicLandingSection) {
+    setIsSupportOpen(false);
+    setIsPlansVisible(false);
+    setActiveSection(section);
+    if (typeof window !== "undefined") {
+      const targetPath = PUBLIC_SECTION_PATHS[section];
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ section }, "", targetPath);
+      }
+      document.title = PUBLIC_SECTION_TITLES[section];
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
   function openFeedbackWidget() {
     setIsSupportOpen(false);
-    setIsIntroVisible(false);
     window.dispatchEvent(new Event("eduplan:open-feedback"));
   }
 
   function openGuide() {
-    setIsSupportOpen(false);
-    setIsIntroVisible(false);
-    setIsGuideVisible(true);
-  }
-
-  function closeGuide() {
-    setIsGuideVisible(false);
+    navigateWorkspaceSection("guide");
   }
 
   function goHome() {
-    setIsSupportOpen(false);
-    setIsIntroVisible(false);
-    setIsGuideVisible(false);
-    setIsPlansVisible(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    navigateWorkspaceSection("home");
+  }
+
+  function openFeatures() {
+    navigateWorkspaceSection("features");
   }
 
   function openPlans() {
     setIsSupportOpen(false);
-    setIsIntroVisible(false);
-    setIsGuideVisible(false);
     setIsPlansVisible(true);
   }
 
   function openIntro() {
-    setIsSupportOpen(false);
-    setIsGuideVisible(false);
-    setIsIntroVisible(true);
-    window.requestAnimationFrame(() => {
-      document.getElementById("gioi-thieu")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-  }
-
-  function closeIntro() {
-    setIsIntroVisible(false);
+    navigateWorkspaceSection("intro");
   }
 
   /* ── Loading auth ── */
@@ -620,15 +758,8 @@ export default function Home() {
   /* ── Not logged in ── */
   if (!user) {
     return (
-      <div className="auth-layout-wrapper flex min-h-screen flex-col justify-between relative overflow-x-hidden bg-[#eef5fe]">
-        <AuthPanel
-          onSessionReady={loadCurrentUser}
-          onOpenGuide={openGuide}
-          onOpenIntro={openIntro}
-        />
-        <SiteFooter />
-        <GuideModal isOpen={isGuideVisible} onClose={closeGuide} />
-        <IntroductionModal isOpen={isIntroVisible} onClose={closeIntro} />
+      <div className="min-h-screen w-full overflow-x-hidden bg-[#F8FAFC]">
+        <AuthPanel onSessionReady={loadCurrentUser} />
       </div>
     );
   }
@@ -681,97 +812,187 @@ export default function Home() {
   }
 
   /* ── Main app ── */
+  const isHomeSection = activeSection === "home";
+
   return (
-    <>
-      <main className="app-shell min-h-screen px-3 pb-5 pt-[86px] sm:px-4 sm:pt-[90px] lg:px-5 xl:h-screen xl:overflow-hidden xl:pb-0">
-        <div className="mx-auto max-w-[1680px] xl:flex xl:h-full xl:flex-col">
-
-        {/* ── HEADER ── */}
-        <header className="app-topbar">
-          <div className="app-topbar-inner">
-            <button type="button" className="app-brand-mark" onClick={goHome} aria-label="Về trang chủ EduPlan AI">
+    <main
+      className={`app-shell animate-studio-enter min-h-screen bg-[#F4F7FB] pb-5 pt-[40px] ${
+        isHomeSection ? "xl:flex xl:h-screen xl:flex-col xl:overflow-hidden xl:pb-3" : "flex flex-col"
+      }`}
+    >
+      {/* ── SLIM 1/2-HEIGHT HEADER (40px) ── */}
+      <header className="app-topbar">
+        <div className="app-topbar-inner">
+          <button type="button" className="app-brand-mark" onClick={goHome} aria-label="Về giao diện Soạn KHBD EduPlan AI">
+            <div className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-md bg-white shadow-2xs ring-1 ring-slate-900/10">
+              <Image
+                src="/icon.png"
+                alt="Logo EduPlan AI"
+                width={24}
+                height={24}
+                sizes="24px"
+                className="h-full w-full object-cover"
+                priority
+              />
+            </div>
+            <div className="flex items-center gap-1.5 text-left">
               <span>EduPlan AI</span>
-              <small>Soạn giáo án</small>
-            </button>
+              <small className="hidden md:inline">· CV 2345 · GDPT 2018</small>
+            </div>
+          </button>
 
-            <nav className="support-nav" aria-label="Thanh điều hướng EduPlan AI">
-              <button type="button" className={`support-nav-item ${!isIntroVisible && !isPlansVisible ? "support-nav-active" : ""}`} title="Trang chủ là giao diện soạn giáo án" onClick={goHome}>
-                Trang chủ
-              </button>
+          <nav className="support-nav" aria-label="Thanh điều hướng EduPlan AI">
+            <button
+              type="button"
+              className={`support-nav-item ${isHomeSection && (!SHOW_PLANS_MANAGEMENT_UI || !isPlansVisible) ? "support-nav-active" : ""}`}
+              title="Giao diện Soạn Kế hoạch bài dạy (KHBD)"
+              onClick={goHome}
+            >
+              Soạn KHBD
+              {isGenerating && !isHomeSection ? (
+                <span className="ml-1.5 inline-flex h-2 w-2 rounded-full bg-brand-600 animate-pulse" aria-label="Đang soạn ở nền" />
+              ) : null}
+            </button>
+            <button
+              type="button"
+              className={`support-nav-item ${activeSection === "features" ? "support-nav-active" : ""}`}
+              title="Khám phá tính năng thực tế của EduPlan AI"
+              onClick={openFeatures}
+            >
+              Tính năng
+            </button>
+            {SHOW_PLANS_MANAGEMENT_UI ? (
               <button type="button" className={`support-nav-item ${isPlansVisible ? "support-nav-active" : ""}`} title="Xem và quản lý các gói EduPlan AI" onClick={openPlans}>
                 Quản lý gói
               </button>
-              <button type="button" className={`support-nav-item ${isIntroVisible ? "support-nav-active" : ""}`} title="Giới thiệu EduPlan AI" onClick={openIntro}>
-                Giới thiệu
+            ) : null}
+            <button
+              type="button"
+              className={`support-nav-item ${activeSection === "intro" ? "support-nav-active" : ""}`}
+              title="Giới thiệu EduPlan AI"
+              onClick={openIntro}
+            >
+              Giới thiệu
+            </button>
+            <div className="support-menu-wrap">
+              <button
+                type="button"
+                className={`support-nav-item support-menu-button ${activeSection === "guide" ? "support-nav-active" : ""}`}
+                aria-haspopup="menu"
+                aria-expanded={isSupportOpen}
+                onClick={() => setIsSupportOpen((current) => !current)}
+              >
+                Hỗ trợ
               </button>
-              <div className="support-menu-wrap">
-                <button
-                  type="button"
-                  className="support-nav-item support-menu-button"
-                  aria-haspopup="menu"
-                  aria-expanded={isSupportOpen}
-                  onClick={() => setIsSupportOpen((current) => !current)}
-                >
-                  Hỗ trợ
-                </button>
-                {isSupportOpen ? (
-                  <div className="support-menu-popover" role="menu" aria-label="Hỗ trợ EduPlan AI">
-                    <p>Hỗ trợ & Hướng dẫn</p>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setIsSupportOpen(false);
-                        openGuide();
-                      }}
-                    >
-                      <strong>Hướng dẫn sử dụng</strong>
-                      <span>Xem lại các bước từ tạo bài đến xuất Word</span>
-                    </button>
-                    <a href={ZALO_SUPPORT_GROUP_URL} target="_blank" rel="noreferrer" role="menuitem">
-                      <strong>Nhóm Zalo hỗ trợ</strong>
-                      <span>Cộng đồng hỗ trợ sử dụng tool</span>
-                    </a>
-                    <a href={`tel:${SUPPORT_PHONE}`} role="menuitem">
-                      <strong>Gọi trực tiếp</strong>
-                      <span>{SUPPORT_PHONE}</span>
-                    </a>
-                    <a href={SUPPORT_ZALO_URL} target="_blank" rel="noreferrer" role="menuitem">
-                      <strong>Zalo cá nhân</strong>
-                      <span>{SUPPORT_PHONE}</span>
-                    </a>
-                    <button type="button" role="menuitem" onClick={openFeedbackWidget}>
-                      <strong>Gửi góp ý</strong>
-                      <span>Mở hòm thư phản hồi</span>
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </nav>
-
-            <div className="app-topbar-actions">
-              <div className="app-visit-pill">
-                <div className="relative">
-                  <span className="block h-2.5 w-2.5 rounded-full bg-emerald-500" />
-                  <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400 opacity-40" />
+              {isSupportOpen ? (
+                <div className="support-menu-popover" role="menu" aria-label="Hỗ trợ EduPlan AI">
+                  <p>Hỗ trợ & Hướng dẫn</p>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setIsSupportOpen(false);
+                      openGuide();
+                    }}
+                  >
+                    <strong>Hướng dẫn sử dụng</strong>
+                    <span>Xem lại các bước từ tạo bài đến xuất Word</span>
+                  </button>
+                  <a href={ZALO_SUPPORT_GROUP_URL} target="_blank" rel="noreferrer" role="menuitem">
+                    <strong>Nhóm Zalo hỗ trợ</strong>
+                    <span>Cộng đồng hỗ trợ sử dụng tool</span>
+                  </a>
+                  <button type="button" role="menuitem" onClick={openFeedbackWidget}>
+                    <strong>Gửi góp ý</strong>
+                    <span>Mở hòm thư phản hồi</span>
+                  </button>
                 </div>
-                <div>
-                  <p>Truy cập hôm nay</p>
-                  <strong>
-                    {todayVisits === null ? "..." : todayVisits.toLocaleString("vi-VN")}{" "}
-                    <span>lượt</span>
-                  </strong>
-                </div>
-              </div>
-
-              <UserMenu user={user} onUserChange={loadCurrentUser} onOpenLesson={handleOpenLesson} />
+              ) : null}
             </div>
-          </div>
-        </header>
+          </nav>
 
-        <IntroductionModal isOpen={isIntroVisible} onClose={() => setIsIntroVisible(false)} />
-        <GuideModal isOpen={isGuideVisible} onClose={() => setIsGuideVisible(false)} />
+          <div className="app-topbar-actions">
+            <div className="app-visit-pill">
+              <span className="relative flex h-2 w-2 shrink-0">
+                <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400 opacity-45" />
+                <span className="relative block h-2 w-2 rounded-full bg-emerald-500" />
+              </span>
+              <p>Truy cập hôm nay:</p>
+              <strong>
+                {todayVisits === null ? "..." : todayVisits.toLocaleString("vi-VN")}{" "}
+                <span>lượt</span>
+              </strong>
+            </div>
+
+            <span className="hidden h-3.5 w-px bg-slate-200 lg:inline-block" aria-hidden="true" />
+
+            <UserMenu user={user} onUserChange={loadCurrentUser} onOpenLesson={handleOpenLesson} />
+          </div>
+        </div>
+      </header>
+
+      {SHOW_PLANS_MANAGEMENT_UI ? (
         <PlansModal isOpen={isPlansVisible} onClose={() => setIsPlansVisible(false)} user={user} onUserChange={loadCurrentUser} />
+      ) : null}
+
+      {/* ── NON-INTERRUPTING LIVE GENERATION STATUS BAR (when browsing full-page sections while AI is working) ── */}
+      {!isHomeSection && (isGenerating || toastMessage) ? (
+        <div className="mx-auto mt-3 w-full max-w-[1440px] px-4 sm:px-6 lg:px-7">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-semibold shadow-sm ring-1 ${
+              isGenerating
+                ? "bg-brand-50 text-brand-900 ring-brand-200"
+                : "bg-emerald-50 text-emerald-900 ring-emerald-200"
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              {isGenerating ? (
+                <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-brand-200 border-t-brand-600" />
+              ) : (
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-[11px] font-black text-white">
+                  ✓
+                </span>
+              )}
+              <span className="truncate">
+                {isGenerating
+                  ? `AI vẫn đang soạn giáo án ở nền (${liveProgress?.percent ?? 15}% · ${liveProgress?.label || "Đang xử lý"}) — không bị gián đoạn`
+                  : toastMessage}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={goHome}
+              className="min-h-[34px] shrink-0 rounded-xl bg-brand-600 px-3.5 py-1 text-xs font-bold text-white shadow-xs transition hover:bg-brand-700 active:scale-[0.98]"
+            >
+              {isGenerating ? "Quay lại xem tiến trình ➔" : "Xem giáo án A4 ➔"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* ── FULL-SCREEN NAV SECTIONS (Tính năng / Hướng dẫn / Giới thiệu) ── */}
+      {activeSection === "features" ? (
+        <div className="flex flex-1 flex-col">
+          <FeaturesFullScreenSection onNavigate={navigateWorkspaceSection} />
+        </div>
+      ) : null}
+      {activeSection === "guide" ? (
+        <div className="flex flex-1 flex-col">
+          <GuideFullScreenSection onNavigate={navigateWorkspaceSection} />
+        </div>
+      ) : null}
+      {activeSection === "intro" ? (
+        <div className="flex flex-1 flex-col">
+          <IntroFullScreenSection onNavigate={navigateWorkspaceSection} />
+        </div>
+      ) : null}
+
+      {/* ── PERSISTENT STUDIO WORKSPACE (kept mounted with CSS hidden so active generation NEVER interrupts!) ── */}
+      <div className={isHomeSection ? "flex min-h-0 flex-1 flex-col" : "hidden"} aria-hidden={!isHomeSection}>
+        {/* ── FULL-BLEED 4-LAYER STUDIO HERO BANNER WITH ROTATING DONG SON DRUM (GPT DESIGN) ── */}
+        <StudioHeroBanner />
+
+        <div className="mx-auto w-full max-w-[1680px] px-3 pt-1 sm:px-4 lg:px-5 xl:flex xl:min-h-0 xl:flex-1 xl:flex-col">
 
         {/* Mobile View Switcher (< xl) */}
         <div className="mb-3 flex xl:hidden items-center rounded-2xl bg-white p-1 shadow-sm ring-1 ring-slate-900/5">
@@ -817,6 +1038,14 @@ export default function Home() {
               generationUsageLabel={generationUsageLabel(user)}
               onChange={handleChange}
               onGenerate={handleGenerate}
+              onSelectedLessonMetaChange={(summary) => {
+                setSelectedLessonSummary(summary);
+                if (isSamplePreview && summary) {
+                  setLesson(null);
+                  setPedagogyAudit(null);
+                  setIsSamplePreview(false);
+                }
+              }}
             />
           </div>
 
@@ -873,11 +1102,25 @@ export default function Home() {
 
             {lesson && !isGenerating ? (
               <div className="mb-2.5 shrink-0">
-                <PreviewToolbar onExportWord={handleExportWord} inline />
+                <PreviewToolbar
+                  onExportWord={handleExportWord}
+                  inline
+                  periodNumbers={normalizedPeriods(lesson).map((p) => p.periodNumber)}
+                  canCompareSgk={!isSamplePreview && input.uploadedAssets.length > 0}
+                  isComparingSgk={showSgkComparison}
+                  onToggleCompareSgk={() => setShowSgkComparison((v) => !v)}
+                  isSamplePreview={isSamplePreview}
+                  onCloseSample={handleCloseSampleLesson}
+                />
               </div>
             ) : null}
 
-            <PedagogyAuditCard audit={pedagogyAudit} />
+            <PedagogyAuditCard
+              audit={pedagogyAudit}
+              sgkPageCount={isSamplePreview ? 2 : input.uploadedAssets.length}
+              sgvRange={isSamplePreview ? "tr. 208–210" : (input.useTeacherGuide ? selectedLessonSummary?.sgvRange : undefined)}
+              isSample={isSamplePreview}
+            />
 
             {/* Success toast */}
             {toastMessage ? (
@@ -888,13 +1131,24 @@ export default function Home() {
 
             {/* Preview */}
             <div className="xl:min-h-0 xl:flex-1 xl:overflow-hidden">
-              <LessonPreview lesson={lesson} isGenerating={isGenerating} />
+              <LessonPreview
+                lesson={lesson}
+                isGenerating={isGenerating}
+                lessonInput={input}
+                liveProgress={liveProgress}
+                liveProgressHistory={liveProgressHistory}
+                uploadedAssets={input.uploadedAssets}
+                selectedLesson={selectedLessonSummary}
+                useTeacherGuide={input.useTeacherGuide ?? true}
+                onLoadSampleLesson={handleLoadSampleLesson}
+                showSgkComparison={showSgkComparison}
+                onCloseSgkComparison={() => setShowSgkComparison(false)}
+              />
             </div>
           </div>
         </div>
+        </div>
       </div>
-      </main>
-      <SiteFooter />
-    </>
+    </main>
   );
 }

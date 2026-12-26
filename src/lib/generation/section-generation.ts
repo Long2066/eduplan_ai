@@ -540,7 +540,8 @@ export async function generateStagedPeriodBlueprint(
   const vietnameseLessonTypeInstruction = sourceFacts.subjectKind === "vietnamese"
     ? `\n- ĐẶC THÙ TIẾNG VIỆT: Chọn ĐÚNG "lessonType" cho riêng tiết ${periodNumber} (ví dụ: Đọc hiểu -> "reading"; Ôn chữ hoa/Tập viết -> "handwriting"; Nghe-viết/Chính tả -> "spelling"; Luyện tập từ ngữ/câu/LTVC -> "language-knowledge"; Luyện viết đoạn/Soạn tin nhắn -> "composition"; Nói và nghe -> "speaking-listening"; kết hợp 2 mạch -> "mixed"). KHÔNG gán mặc định "reading" cho tiết Luyện từ và câu hay tiết Viết đoạn.`
     : "";
-  const teacherGuideHint = buildTeacherGuidePeriodAllocationHint(input);
+  const teacherGuideBlock = buildTeacherGuidePromptSection(input);
+  const teacherGuideHint = teacherGuideBlock || buildTeacherGuidePeriodAllocationHint(input);
 
   const prompt = `Lập BLUEPRINT CHI TIẾT 4 PHA CHO TIẾT ${periodNumber}/${identity.periods} bài "${identity.lessonTitle}".
 Trọng tâm tiết: ${periodMap.focus}.

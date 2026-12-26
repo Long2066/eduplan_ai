@@ -8,6 +8,8 @@ import { Packer } from "docx";
 import {
   cropImageWithPadding,
   attachSgkCropsToActivities,
+  attachSgkCropsToLesson,
+  resolveSgkAssetsForInput,
   STANDARD_GRADE1_REGIONS,
   ensureAssetDataUrl,
 } from "./sgk-crop";
@@ -596,4 +598,233 @@ describe("SGK image auto-crop and embed in Teacher column", () => {
       }
     }
   });
+
+  it("outputs crisp high-DPI (>900px, up to 1280px) crops by default from high-res SGK source", async () => {
+    const hiResSvg = Buffer.from(
+      '<svg width="1600" height="2200"><rect width="1600" height="2200" fill="#ffffff"/><rect x="120" y="140" width="1360" height="620" fill="#dbeafe" stroke="#1d4ed8" stroke-width="8"/></svg>',
+    );
+    const hiResBuffer = await sharp(hiResSvg).png().toBuffer();
+
+    const crop = await cropImageWithPadding(hiResBuffer, STANDARD_GRADE1_REGIONS.warmup_recognition);
+    expect(crop).not.toBeNull();
+    expect(crop!.width).toBeGreaterThanOrEqual(900);
+    expect(crop!.width).toBeLessThanOrEqual(1280);
+  });
+
+  it("attaches crisp SGK visuals across ALL primary subjects via attachSgkCropsToLesson and respects Firestore 1MB safety", async () => {
+    const hiResSvg = Buffer.from(
+      '<svg width="1400" height="1900"><rect width="1400" height="1900" fill="#f8fafc"/><circle cx="700" cy="450" r="240" fill="#38bdf8"/></svg>',
+    );
+    const hiResBuffer = await sharp(hiResSvg).png().toBuffer();
+    const dataUrl = `data:image/png;base64,${hiResBuffer.toString("base64")}`;
+
+    const subjects = [
+      "Toán",
+      "Tự nhiên và Xã hội",
+      "Khoa học",
+      "Lịch sử và Địa lí",
+      "Đạo đức",
+      "Tin học",
+      "Công nghệ",
+      "Âm nhạc",
+      "Mĩ thuật",
+      "Giáo dục thể chất",
+      "Hoạt động trải nghiệm",
+      "Tiếng Anh",
+    ];
+
+    for (const subject of subjects) {
+      const baseActivity: LessonActivity = {
+        id: "act_1",
+        phase: "Khám phá",
+        title: `Khám phá kiến thức ${subject}`,
+        objective: `Hình thành kiến thức mới môn ${subject}`,
+        durationMinutes: 15,
+        teacherActions: ["GV tổ chức cho HS quan sát nội dung SGK và thảo luận"],
+        studentActions: ["HS quan sát, thảo luận nhóm và báo cáo"],
+      };
+      const lesson = {
+        generalInfo: { subject, grade: "Lớp 4", lessonTitle: `Bài 1: ${subject}`, book: "Bộ sách Thống nhất", periods: 1, duration: 35 },
+        outcomes: { knowledgeAndSkills: ["A"], generalCompetencies: ["B"], specificCompetencies: ["C"], qualities: ["D"] },
+        materials: { teacher: ["SGK"], students: ["SGK"] },
+        activities: [baseActivity],
+        periodPlans: [{ periodNumber: 1, focus: `Tiết 1 ${subject}`, activities: [baseActivity] }],
+        assessment: { criteria: [], evidence: [], comments: [] },
+        adjustments: { suitablePoints: [], pointsToAdjust: [], nextLessonDirection: [] },
+        contextFit: { notes: [] },
+        meta: { style: "Dạy thật trên lớp", modelUsed: "test", createdAt: new Date().toISOString() },
+      } as LessonPlan;
+
+      const updated = await attachSgkCropsToLesson(lesson, {
+        subject,
+        grade: "Lớp 4",
+        lessonTitle: `Bài 1: ${subject}`,
+        book: "Bộ sách Thống nhất",
+        bookVolume: "auto",
+        periods: 1,
+        duration: 35,
+        hometownProvince: "auto",
+        localityNote: "",
+        studentProfile: "auto",
+        teachingEnvironment: "auto",
+        facilities: "auto",
+        style: "Dạy thật trên lớp",
+        specialRequest: "",
+        allowAiInference: true,
+        uploadedAssets: [{ id: "p1", name: "SGK_Trang_10.png", type: "image", dataUrl }],
+      });
+
+      const visuals = updated.periodPlans?.[0]?.activities.flatMap((a) => a.teacherVisuals || []) || [];
+      expect(visuals.length, `Subject ${subject} must have >=1 cropped SGK visual`).toBeGreaterThanOrEqual(1);
+      expect(visuals[0]!.widthPx).toBeGreaterThanOrEqual(600);
+      expect(Buffer.byteLength(JSON.stringify(updated), "utf8")).toBeLessThan(950_000);
+    }
+  }, 20_000);
+
+  it("auto-resolves SGK pages from catalog when uploadedAssets is empty (reload/draft safeguard)", () => {
+    const resolved = resolveSgkAssetsForInput({
+      subject: "Âm nhạc",
+      grade: "Lớp 3",
+      lessonTitle: "Chủ đề 5 – Đón xuân về",
+      selectedLessonId: "lop-3-am-nhac::5",
+      book: "Bộ sách Thống nhất",
+      bookVolume: "auto",
+      periods: 4,
+      duration: 35,
+      hometownProvince: "auto",
+      localityNote: "",
+      studentProfile: "auto",
+      teachingEnvironment: "auto",
+      facilities: "auto",
+      style: "Dạy thật trên lớp",
+      specialRequest: "",
+      allowAiInference: true,
+      uploadedAssets: [],
+    });
+
+    expect(resolved.length).toBe(8);
+    expect(resolved[0]!.taphuanBookKey).toBe("lop-3-am-nhac");
+    expect(resolved[0]!.taphuanPage).toBe(33);
+    expect(resolved[7]!.taphuanPage).toBe(40);
+  });
+
+  it("maps 8 SGK pages across 4 periods of Music Grade 3 and embeds crisp images in DOCX word/media", async () => {
+    const assets: UploadedAsset[] = [];
+    for (let page = 33; page <= 40; page++) {
+      const svg = Buffer.from(
+        `<svg width="1200" height="1600"><rect width="1200" height="1600" fill="#ffffff"/><rect x="80" y="100" width="1040" height="650" fill="#e0f2fe"/><text x="140" y="420" font-size="72" fill="#0369a1">SGK Trang ${page}</text></svg>`,
+      );
+      const buf = await sharp(svg).png().toBuffer();
+      assets.push({
+        id: `music3-p${page}`,
+        name: `SGK Âm nhạc 3 - Trang ${page}.jpg`,
+        type: "image",
+        order: page - 32,
+        dataUrl: `data:image/png;base64,${buf.toString("base64")}`,
+      });
+    }
+
+    const mkPeriod = (num: number, title: string, teacherAction: string) => ({
+      periodNumber: num,
+      focus: title,
+      activities: [
+        {
+          id: `p${num}_a1`,
+          phase: "Khởi động",
+          title: `Khởi động tiết ${num}`,
+          objective: "Tạo hứng thú âm nhạc",
+          durationMinutes: 5,
+          teacherActions: ["GV chiếu hình ảnh mùa xuân và cho HS quan sát"],
+          studentActions: ["HS quan sát và trả lời"],
+        },
+        {
+          id: `p${num}_a2`,
+          phase: "Khám phá",
+          title,
+          objective: `Hình thành kiến thức ${title}`,
+          durationMinutes: 20,
+          teacherActions: [teacherAction],
+          studentActions: ["HS thực hành theo hướng dẫn của GV"],
+        },
+      ],
+    });
+
+    const lesson = {
+      generalInfo: {
+        subject: "Âm nhạc",
+        grade: "Lớp 3",
+        lessonTitle: "Chủ đề 5 – Đón xuân về",
+        book: "Bộ sách Thống nhất",
+        periods: 4,
+        duration: 35,
+      },
+      outcomes: {
+        knowledgeAndSkills: ["Hát đúng giai điệu bài Đón xuân về"],
+        generalCompetencies: ["Tự chủ và tự học"],
+        specificCompetencies: ["Thể hiện âm nhạc"],
+        qualities: ["Yêu nước"],
+      },
+      materials: { teacher: ["SGK Âm nhạc 3"], students: ["SGK Âm nhạc 3"] },
+      activities: [],
+      periodPlans: [
+        mkPeriod(1, "Học hát bài Đón xuân về", "GV chiếu bài hát Đón xuân về và hướng dẫn HS tập hát"),
+        mkPeriod(2, "Đọc nhạc: Bài đọc nhạc số 3", "GV chiếu bài đọc nhạc số 3 với kí hiệu bàn tay"),
+        mkPeriod(3, "Thường thức âm nhạc: Đàn vi-ô-lông", "GV chiếu ảnh đàn vi-ô-lông và giới thiệu cấu tạo"),
+        mkPeriod(4, "Ôn tập biểu diễn và vận dụng", "GV chiếu tranh gợi ý biểu diễn bài hát và nhạc cụ gõ"),
+      ],
+      assessment: { criteria: [], evidence: [], comments: [] },
+      adjustments: { suitablePoints: [], pointsToAdjust: [], nextLessonDirection: [] },
+      contextFit: { notes: [] },
+      meta: { style: "Dạy thật trên lớp", modelUsed: "test", createdAt: new Date().toISOString() },
+    } as LessonPlan;
+
+    const withCrops = await attachSgkCropsToLesson(lesson, {
+      subject: "Âm nhạc",
+      grade: "Lớp 3",
+      lessonTitle: "Chủ đề 5 – Đón xuân về",
+      selectedLessonId: "lop-3-am-nhac::5",
+      book: "Bộ sách Thống nhất",
+      bookVolume: "auto",
+      periods: 4,
+      duration: 35,
+      hometownProvince: "auto",
+      localityNote: "",
+      studentProfile: "auto",
+      teachingEnvironment: "auto",
+      facilities: "auto",
+      style: "Dạy thật trên lớp",
+      specialRequest: "",
+      allowAiInference: true,
+      uploadedAssets: assets,
+    });
+
+    // Verify every single one of the 4 periods gets visuals from its proportional page slice
+    const expectedPagesByPeriod = [
+      ["Trang 33", "Trang 34"],
+      ["Trang 35", "Trang 36"],
+      ["Trang 37", "Trang 38"],
+      ["Trang 39", "Trang 40"],
+    ];
+
+    for (let idx = 0; idx < 4; idx++) {
+      const pVisuals = withCrops.periodPlans![idx]!.activities.flatMap((a) => a.teacherVisuals || []);
+      expect(pVisuals.length, `Tiết ${idx + 1} must have >=1 cropped SGK visual`).toBeGreaterThanOrEqual(1);
+      expect(
+        expectedPagesByPeriod[idx]!.some((pg) => (pVisuals[0]!.sourcePage || "").includes(pg)),
+        `Tiết ${idx + 1} visual should come from ${expectedPagesByPeriod[idx]!.join("/")}, got ${pVisuals[0]!.sourcePage}`,
+      ).toBe(true);
+    }
+
+    // No duplicate visuals in top-level lesson.activities when periodPlans exists
+    expect(withCrops.activities.some((a) => a.teacherVisuals && a.teacherVisuals.length > 0)).toBe(false);
+    // Safely under Firestore 1 MB limit
+    expect(Buffer.byteLength(JSON.stringify(withCrops), "utf8")).toBeLessThan(820_000);
+
+    // Export real DOCX and verify word/media/* contains embedded images
+    const doc = buildLessonDocxDocument(withCrops);
+    const docxBuf = await Packer.toBuffer(doc);
+    const zip = await JSZip.loadAsync(docxBuf);
+    const mediaFiles = Object.keys(zip.files).filter((name) => name.startsWith("word/media/"));
+    expect(mediaFiles.length).toBeGreaterThanOrEqual(4);
+  }, 25_000);
 });

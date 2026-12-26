@@ -1,7 +1,7 @@
 "use client";
 
 import katex from "katex";
-import { Fragment, useMemo } from "react";
+import React, { Fragment, useMemo } from "react";
 import { latexToReadableText, normalizeLatexExpression, parseMathContent } from "@/lib/math-content";
 
 type MathTextProps = {

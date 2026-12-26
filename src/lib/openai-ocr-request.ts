@@ -48,10 +48,13 @@ export function buildOpenAiOcrRequest(options: {
     };
   }
 
+  const normalizedEffort = reasoningEffort === "minimal" ? "none" : (reasoningEffort || "none");
+
   return {
     useResponsesApi,
     body: {
       model,
+      ...(provider === "gateway" ? { stream: true, reasoning_effort: normalizedEffort } : {}),
       messages: [{
         role: "user",
         content: [

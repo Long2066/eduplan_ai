@@ -14,7 +14,7 @@ import type { LessonInput, UploadedAsset, VietnameseSourceInventory } from "@/ty
 
 const OCR_CACHE_COLLECTION = "lessonOcrCache";
 const VIETNAMESE_SOURCE_COLLECTION = "vietnameseSourceInventories";
-export const OCR_CACHE_SCHEMA_VERSION = 2;
+export const OCR_CACHE_SCHEMA_VERSION = 3;
 
 type OcrCacheRecord = {
   schemaVersion: number;

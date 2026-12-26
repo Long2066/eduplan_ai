@@ -87,13 +87,110 @@ function imageLabel(asset: UploadedAsset, index: number) {
   return asset.name || `ảnh ${index + 1}`;
 }
 
-async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batchLabel: string, plan: "free" | "plus" = "free") {
+async function readOcrChatResponse(
+  response: Response,
+  onChunkReceived?: () => void,
+): Promise<{
+  status?: string;
+  error?: unknown;
+  choices?: Array<{ message?: { content?: string; refusal?: unknown }; finish_reason?: string }>;
+  usage?: Record<string, unknown>;
+}> {
+  const contentType = response.headers?.get?.("content-type")?.toLowerCase() || "";
+  if (!contentType.includes("text/event-stream") || !response.body) {
+    onChunkReceived?.();
+    return (await response.json()) as {
+      status?: string;
+      error?: unknown;
+      choices?: Array<{ message?: { content?: string; refusal?: unknown }; finish_reason?: string }>;
+      usage?: Record<string, unknown>;
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let finishReason: string | undefined;
+  let usage: Record<string, unknown> | undefined;
+  let streamError: unknown;
+  let sawDone = false;
+
+  const processLine = (rawLine: string) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const payload = trimmed.slice(5).trim();
+    if (!payload) return;
+    if (payload === "[DONE]") {
+      sawDone = true;
+      return;
+    }
+    try {
+      const chunk = JSON.parse(payload) as {
+        error?: unknown;
+        usage?: Record<string, unknown>;
+        choices?: Array<{
+          delta?: { content?: string };
+          message?: { content?: string };
+          finish_reason?: string | null;
+        }>;
+      };
+      if (chunk.error) streamError = chunk.error;
+      if (chunk.usage && typeof chunk.usage === "object") usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (choice?.delta?.content) content += choice.delta.content;
+      else if (choice?.message?.content && !content) content += choice.message.content;
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+    } catch {
+      streamError = { message: "Invalid SSE JSON payload" };
+    }
+  };
+
+  while (!sawDone) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value && value.byteLength > 0) onChunkReceived?.();
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() || "";
+    for (const line of lines) {
+      processLine(line);
+      if (sawDone) break;
+    }
+  }
+  if (sawDone) {
+    await reader.cancel().catch(() => undefined);
+  } else if (buffer.trim()) {
+    processLine(buffer);
+  }
+
+  return {
+    ...(streamError ? { error: streamError } : {}),
+    choices: [{
+      message: { content },
+      finish_reason: finishReason || undefined,
+    }],
+    ...(usage ? { usage } : {}),
+  };
+}
+
+async function ocrImagesWithOpenAi(
+  assets: UploadedAsset[],
+  openAiKey: string,
+  batchLabel: string,
+  plan: "free" | "plus" = "free",
+  options?: { requestTimeoutMs?: number; signal?: AbortSignal },
+) {
   const imageDataUrls = assets.flatMap((asset) => asset.dataUrl && parseDataUrl(asset.dataUrl) ? [asset.dataUrl] : []);
   if (!imageDataUrls.length) return { text: "", model: OPENAI_OCR_MODEL, fallbackUsed: false };
 
+  const requestTimeoutOverrideMs = options?.requestTimeoutMs;
+  const externalSignal = options?.signal;
   const gateway = getCachedAiGatewaySettings();
   const useGateway = gateway.enabled && Boolean(gateway.baseUrl) && gateway.routingMode !== "openai_only";
   const isGatewayOnly = gateway.routingMode === "gateway_only";
+  const gatewayKey = gateway.apiKey || process.env.NINEROUTER_API_KEY || "";
+  const directOpenAiKey = gateway.openaiApiKey || openAiKey || "";
 
   type OcrCandidate = {
     model: string;
@@ -106,21 +203,20 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
 
   const candidates: OcrCandidate[] = [];
 
-  if (useGateway) {
+  if (useGateway && gatewayKey) {
     const gatewayBaseUrl = gateway.baseUrl.replace(/\/+$/, "");
     const gatewayOcrModel = (plan === "plus" ? (gateway.plusOcrModel || gateway.freeOcrModel) : gateway.freeOcrModel) || "gemini-3.8-flash-high";
     candidates.push({
       model: gatewayOcrModel,
       provider: "gateway",
       endpoint: `${gatewayBaseUrl}/chat/completions`,
-      apiKey: gateway.apiKey || process.env.NINEROUTER_API_KEY || "sk-30291fde1e5baa54-rmony8-33298b25",
-      reasoningEffort: "low",
+      apiKey: gatewayKey,
+      reasoningEffort: "none",
       isGateway: true,
     });
   }
 
-  if (!isGatewayOnly && (apiKey || gateway.openaiApiKey)) {
-    const directKey = gateway.openaiApiKey || apiKey;
+  if (!isGatewayOnly && directOpenAiKey) {
     const rawDirectModel = plan === "plus"
       ? (gateway.openaiPlusOcrModel || gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL)
       : (gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL);
@@ -134,7 +230,7 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
       model: directModel,
       provider: "openai",
       endpoint: "https://api.openai.com/v1/chat/completions",
-      apiKey: directKey,
+      apiKey: directOpenAiKey,
       reasoningEffort: OPENAI_OCR_REASONING_EFFORT,
       isGateway: false,
     });
@@ -143,11 +239,15 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
         model: OPENAI_OCR_FALLBACK_MODEL,
         provider: "openai",
         endpoint: "https://api.openai.com/v1/chat/completions",
-        apiKey: directKey,
+        apiKey: directOpenAiKey,
         reasoningEffort: "none",
         isGateway: false,
       });
     }
+  }
+
+  if (!candidates.length) {
+    throw new Error("Thiếu API key cho AI Gateway hoặc OpenAI để thực hiện OCR.");
   }
 
   const policy = currentGenerationContext()?.aiPolicy;
@@ -158,6 +258,7 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
   let lastMessage = primaryMessage;
 
   for (const [candidateIndex, candidate] of selectedCandidates.entries()) {
+    externalSignal?.throwIfAborted();
     const fallbackUsed = policy?.singleAttempt ? Boolean(policy.useFallback && candidates.length > 1) : candidateIndex > 0;
     const model = candidate.model;
     const { useResponsesApi, body } = buildOpenAiOcrRequest({
@@ -170,16 +271,32 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
     const maxRetries = policy?.singleAttempt || candidates.length > 1 ? 0 : OPENAI_TRANSIENT_RETRIES;
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      externalSignal?.throwIfAborted();
       const remainingForOcr = remainingGenerationMs() - GENERATION_SAVE_RESERVE_MS;
       if (remainingForOcr < (fallbackUsed ? 10_000 : 5_000)) throw new GenerationTimeoutError();
-      const requestTimeoutMs = Math.max(1_000, Math.min(policy?.requestTimeoutMs ?? OPENAI_OCR_REQUEST_TIMEOUT_MS, remainingForOcr));
+      const baseTimeoutMs = requestTimeoutOverrideMs ?? policy?.requestTimeoutMs ?? OPENAI_OCR_REQUEST_TIMEOUT_MS;
+      const requestTimeoutMs = Math.max(1_000, Math.min(baseTimeoutMs, remainingForOcr));
       const controller = new AbortController();
       let requestTimedOut = false;
-      const timeout = setTimeout(() => {
+      const hardTimer = setTimeout(() => {
         requestTimedOut = true;
         controller.abort();
       }, requestTimeoutMs);
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const idleCapMs = candidate.isGateway ? Math.min(22_000, requestTimeoutMs) : requestTimeoutMs;
+      const resetIdleTimer = () => {
+        if (!candidate.isGateway) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          requestTimedOut = true;
+          controller.abort();
+        }, idleCapMs);
+      };
+      resetIdleTimer();
       const startedAt = Date.now();
+      const reqSignal = externalSignal
+        ? AbortSignal.any([abortSignalForRequest(controller), externalSignal])
+        : abortSignalForRequest(controller);
 
       try {
         beginGenerationAiCall();
@@ -191,15 +308,20 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${candidate.apiKey}` },
             body: JSON.stringify(body),
-            signal: abortSignalForRequest(controller),
+            signal: reqSignal,
           },
         );
 
         if (response.ok) {
-          const data = await response.json();
-          const completionError = policy?.singleAttempt
-            ? aiResponseCompletionError(data, useResponsesApi, OPENAI_OCR_MAX_OUTPUT_TOKENS)
-            : null;
+          resetIdleTimer();
+          const data = useResponsesApi
+            ? await response.json()
+            : await readOcrChatResponse(response, resetIdleTimer);
+          const completionError = aiResponseCompletionError(
+            data,
+            useResponsesApi,
+            OPENAI_OCR_MAX_OUTPUT_TOKENS,
+          );
           if (completionError) {
             recordGenerationCall({
               scope: "ocr",
@@ -266,6 +388,9 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
         }
         break;
       } catch (error) {
+        if (externalSignal?.aborted) {
+          throw error;
+        }
         const generationTimedOut = Boolean(currentGenerationContext()?.controller.signal.aborted);
         recordGenerationCall({
           scope: "ocr",
@@ -280,12 +405,14 @@ async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batc
         });
         if (generationTimedOut) throw new GenerationTimeoutError();
         lastMessage = normalizeOpenAiFetchError(error, model, requestTimeoutMs, Boolean(policy?.singleAttempt));
-        if (attempt < maxRetries) {
+        if (!requestTimedOut && attempt < maxRetries) {
           await waitForAiRetry(700 * (attempt + 1));
           continue;
         }
+        break;
       } finally {
-        clearTimeout(timeout);
+        clearTimeout(hardTimer);
+        if (idleTimer) clearTimeout(idleTimer);
       }
     }
 
@@ -311,7 +438,9 @@ export async function runOpenAiOcrAsset(
   index: number,
   totalAssets: number,
   plan: "free" | "plus" = "free",
+  options?: { requestTimeoutMs?: number; signal?: AbortSignal },
 ): Promise<OpenAiOcrAssetResult> {
+  options?.signal?.throwIfAborted();
   const sourceHash = hashUploadedAsset(asset);
   if (process.env.LESSON_SOURCE_CACHE_ENABLED !== "false" && sourceHash) {
     try {
@@ -327,15 +456,17 @@ export async function runOpenAiOcrAsset(
     }
   }
 
+  options?.signal?.throwIfAborted();
   const gateway = getCachedAiGatewaySettings();
-  const apiKey = process.env.OPENAI_API_KEY || gateway.openaiApiKey || gateway.apiKey;
-  if (!apiKey && (!gateway.enabled || !gateway.baseUrl)) throw new Error("Thiếu OPENAI_API_KEY trong file .env hoặc cấu hình AI Gateway.");
+  const openAiKey = gateway.openaiApiKey || process.env.OPENAI_API_KEY || "";
   const result = await ocrImagesWithOpenAi(
     [asset],
-    apiKey,
+    openAiKey,
     `ảnh ${index + 1}/${totalAssets}: ${imageLabel(asset, index)}`,
     plan,
+    options,
   );
+  options?.signal?.throwIfAborted();
   try {
     await saveCachedOcrText(asset, result.text, result.model);
   } catch (cacheError) {
@@ -358,11 +489,19 @@ export async function runOpenAiOcr(input: LessonInput, plan: "free" | "plus" = "
   if (cacheEnabled) {
     const cachedOrGeneratedParts = new Array<string>(assets.length).fill("");
     let cacheHitCount = 0;
-    for (const [index, asset] of assets.entries()) {
-      const result = await runOpenAiOcrAsset(asset, index, assets.length, plan);
-      cachedOrGeneratedParts[index] = result.text;
-      if (result.cacheHit) cacheHitCount += 1;
-    }
+    const concurrency = Math.min(3, assets.length);
+    let cursor = 0;
+    await Promise.all(
+      Array.from({ length: concurrency }, async () => {
+        while (true) {
+          const index = cursor++;
+          if (index >= assets.length) break;
+          const result = await runOpenAiOcrAsset(assets[index]!, index, assets.length, plan);
+          cachedOrGeneratedParts[index] = result.text;
+          if (result.cacheHit) cacheHitCount += 1;
+        }
+      }),
+    );
     const cachedText = cachedOrGeneratedParts.filter(Boolean).join("\n\n--- HẾT ẢNH ---\n\n").trim();
     if (cachedText.length < 40) {
       throw new Error("OpenAI OCR không đọc được đủ nội dung từ ảnh. Hãy thử ảnh rõ hơn, ít nhiễu hơn hoặc crop sát vùng SGK.");
@@ -381,8 +520,8 @@ export async function runOpenAiOcr(input: LessonInput, plan: "free" | "plus" = "
     };
   }
 
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error("Thiếu OPENAI_API_KEY trong file .env.");
+  const gateway = getCachedAiGatewaySettings();
+  const openAiKey = gateway.openaiApiKey || process.env.OPENAI_API_KEY || "";
   const batches = chunkAssets(assets, OPENAI_OCR_BATCH_SIZE);
   const ocrParts: string[] = [];
   console.info("[EduPlan AI] OCR OpenAI started", {
@@ -405,7 +544,7 @@ export async function runOpenAiOcr(input: LessonInput, plan: "free" | "plus" = "
         imageCount: batch.length,
         batchLabel,
       });
-      ocrParts.push((await ocrImagesWithOpenAi(batch, apiKey, batchLabel)).text);
+      ocrParts.push((await ocrImagesWithOpenAi(batch, openAiKey, batchLabel, plan)).text);
     } catch (error) {
       if (batch.length > 1) {
         console.warn("[EduPlan AI] OCR OpenAI batch failed; retrying as single images", {
@@ -415,7 +554,7 @@ export async function runOpenAiOcr(input: LessonInput, plan: "free" | "plus" = "
         for (const [imageIndex, asset] of batch.entries()) {
           const singleLabel = `${batchLabel} / ${imageLabel(asset, imageIndex)}`;
           try {
-            ocrParts.push((await ocrImagesWithOpenAi([asset], apiKey, singleLabel)).text);
+            ocrParts.push((await ocrImagesWithOpenAi([asset], openAiKey, singleLabel, plan)).text);
           } catch (singleError) {
             const message = singleError instanceof Error
               ? singleError.message

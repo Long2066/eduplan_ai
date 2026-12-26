@@ -1,4 +1,5 @@
 import { getPedagogyProfile } from "./pedagogy-profiles";
+import { auditThinkingDevelopment } from "./thinking-development";
 import { activityMinutes, activityPhaseKey, pairedActivityActions, phaseKey, requiredActivityPhases } from "@/lib/lesson-format";
 import { validateMathContent } from "@/lib/math-content";
 import { validateMathLesson } from "@/lib/math-quality-validator";
@@ -241,6 +242,11 @@ export function subjectPedagogyIssues(lesson: LessonPlan, input: LessonInput) {
 
   if (!subjectPedagogySignalPattern(input.subject).test(text)) {
     issues.push(`Giáo án chưa thể hiện rõ dấu hiệu sư phạm đặc trưng của môn ${input.subject}.`);
+  }
+
+  const thinkingIssues = auditThinkingDevelopment(lesson, input);
+  if (thinkingIssues.length > 0) {
+    issues.push(...thinkingIssues);
   }
 
   if (input.subject === "Toán") {
@@ -644,12 +650,16 @@ export function vietnameseLessonIssues(
 
   // Per-period checks
   const periods = lesson.periodPlans || [];
+  const isGrade1PhonicsLesson =
+    classification.primaryType === "phonics" && /lớp\s*1\b|grade\s*1\b/i.test(input.grade || "");
   if (periods.length > 1) {
     periods.forEach((pp, idx) => {
-      const periodType = classifyVietnameseLesson(
-        { ...input, lessonTitle: pp.focus || input.lessonTitle },
-        JSON.stringify(pp),
-      ).primaryType || classification.primaryType;
+      const periodType = isGrade1PhonicsLesson
+        ? "phonics"
+        : classifyVietnameseLesson(
+            { ...input, lessonTitle: pp.focus || input.lessonTitle },
+            JSON.stringify(pp),
+          ).primaryType || classification.primaryType;
       const blueprintPeriod: VietnamesePeriodBlueprint = {
         periodNumber: idx + 1,
         lessonType: periodType,
@@ -678,10 +688,14 @@ export function buildPedagogyAudit(lesson: LessonPlan, input: LessonInput, repai
     const classification = classifyVietnameseLesson(input, JSON.stringify(lesson));
     lessonType = classification.primaryType;
     classificationConfidence = classification.confidence;
+    const isGrade1PhonicsLesson =
+      classification.primaryType === "phonics" && /lớp\s*1\b|grade\s*1\b/i.test(input.grade || "");
     if (lesson.periodPlans && lesson.periodPlans.length > 1) {
       periodTypes = lesson.periodPlans.map((period) =>
-        classifyVietnameseLesson({ ...input, lessonTitle: period.focus || input.lessonTitle }, JSON.stringify(period)).primaryType
-          || classification.primaryType,
+        isGrade1PhonicsLesson
+          ? "phonics"
+          : classifyVietnameseLesson({ ...input, lessonTitle: period.focus || input.lessonTitle }, JSON.stringify(period)).primaryType
+            || classification.primaryType,
       );
     }
   }

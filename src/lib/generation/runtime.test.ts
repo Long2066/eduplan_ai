@@ -53,5 +53,26 @@ describe("generation runtime", () => {
       10_000,
     );
   });
+
+  it("scales generation soft timeout by requested periods", async () => {
+    const { generationSoftTimeoutForPeriods } = await import("./runtime");
+    const prevVercel = process.env.VERCEL;
+    const prevSoft = process.env.GENERATION_SOFT_TIMEOUT_MS;
+    delete process.env.VERCEL;
+    delete process.env.GENERATION_SOFT_TIMEOUT_MS;
+    try {
+      expect(generationSoftTimeoutForPeriods(1)).toBe(270_000);
+      expect(generationSoftTimeoutForPeriods(2)).toBe(270_000);
+      expect(generationSoftTimeoutForPeriods(3)).toBe(340_000);
+      expect(generationSoftTimeoutForPeriods(4)).toBe(420_000);
+      process.env.VERCEL = "1";
+      expect(generationSoftTimeoutForPeriods(4)).toBe(285_000);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevSoft === undefined) delete process.env.GENERATION_SOFT_TIMEOUT_MS;
+      else process.env.GENERATION_SOFT_TIMEOUT_MS = prevSoft;
+    }
+  });
 });
 

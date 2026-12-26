@@ -29,6 +29,9 @@ export const defaultLessonInput: LessonInput = {
   specialRequest: "",
   allowAiInference: true,
   enableDigitalCompetency: false,
+  enableThinkingDevelopment: false,
+  mathThinkingFocus: "auto",
+  useTeacherGuide: true,
   uploadedAssets: [],
 };
 

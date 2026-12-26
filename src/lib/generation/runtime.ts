@@ -4,6 +4,25 @@ import type { GenerationCallMetric } from "@/lib/generation-telemetry";
 export const GENERATION_SOFT_TIMEOUT_MS = Math.min(280_000, Number(process.env.GENERATION_SOFT_TIMEOUT_MS || 270_000));
 export const GENERATION_SAVE_RESERVE_MS = 12_000;
 
+/**
+ * Co giãn quỹ thời gian mềm theo số tiết để bài 3–4+ tiết (đặc biệt trên model suy luận sâu)
+ * không bị cắt ngang giữa chừng, vẫn tôn trọng biến môi trường và giới hạn serverless nếu có.
+ */
+export function generationSoftTimeoutForPeriods(periods: number): number {
+  const envVal = Number(process.env.GENERATION_SOFT_TIMEOUT_MS);
+  const baseMs = Number.isFinite(envVal) && envVal >= 30_000 ? Math.floor(envVal) : GENERATION_SOFT_TIMEOUT_MS;
+  const safePeriods = Math.max(1, Math.floor(Number(periods) || 1));
+  const desiredMs = safePeriods >= 4
+    ? Math.max(baseMs, 420_000)
+    : safePeriods === 3
+      ? Math.max(baseMs, 340_000)
+      : baseMs;
+  if (process.env.VERCEL === "1") {
+    return Math.min(285_000, desiredMs);
+  }
+  return desiredMs;
+}
+
 export type GenerationAiPolicy = {
   singleAttempt: true;
   useFallback: boolean;

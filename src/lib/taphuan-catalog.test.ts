@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findTaphuanBook,
   getTaphuanBookByKey,
+  getTaphuanBooksByGradeSubject,
   taphuanCatalog,
   UNIFIED_BOOK_LABEL,
   TAPHUAN_SOURCE_LABEL,
@@ -54,5 +55,17 @@ describe("taphuan-catalog", () => {
     expect(grades.has("Lớp 3")).toBe(true);
     expect(grades.has("Lớp 4")).toBe(true);
     expect(grades.has("Lớp 5")).toBe(true);
+  });
+
+  it("maps every catalog book to a valid SGV reader URL and lists all volumes for grade+subject", () => {
+    expect(taphuanCatalog.length).toBe(56);
+    for (const book of taphuanCatalog) {
+      expect(book.sgvReaderUrl).toMatch(/^https:\/\/taphuan\.nxbgd\.vn\/tap-huan\/doc-sach\//);
+      expect(book.sgvTitle?.trim().length).toBeGreaterThan(0);
+    }
+
+    const math4Books = getTaphuanBooksByGradeSubject("Lớp 4", "Toán");
+    expect(math4Books).toHaveLength(2);
+    expect(math4Books.map((b) => b.volume)).toEqual(["Tập một", "Tập hai"]);
   });
 });

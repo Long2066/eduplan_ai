@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { activityPhaseKey, canonicalizeOrderedActivityPhases, cleanActorPrefix, normalizeActionActor, pairedActivityActions, requiredActivityPhases, sanitizeMaterials } from "./lesson-format";
 import type { LessonActivity } from "@/types/lesson";
+import { ensureNonEmptyOutcomes } from "./lesson-format";
+
+it("gộp nhãn theo thứ tự đầu tiên và giữ dòng không nhãn", () => {
+  const items = ["- Hợp tác: chia sẻ.", "Dòng riêng", "• HỢP TÁC: lắng nghe.", "Hợp tác: chia sẻ."];
+  const outcomes = ensureNonEmptyOutcomes({
+    generalCompetencies: items, specificCompetencies: items, qualities: items,
+  });
+  for (const list of [outcomes.generalCompetencies, outcomes.specificCompetencies, outcomes.qualities]) {
+    expect(list).toEqual(["Hợp tác: chia sẻ; lắng nghe.", "Dòng riêng"]);
+  }
+  expect(ensureNonEmptyOutcomes({}, "Phép cộng").specificCompetencies.join(" ")).not.toContain("ngôn ngữ");
+});
 
 function activity(phase: string, title: string): LessonActivity {
   return {

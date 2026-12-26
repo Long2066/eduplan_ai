@@ -37,6 +37,7 @@ import {
   extractTargetVowels,
   extractAppliedWords,
 } from "@/lib/vietnamese-stroke-engine";
+import { buildTeacherGuidePromptSection } from "@/lib/teacher-guide-mapping";
 import type { LessonActivity, LessonActivityTimeBreakdown, VietnameseLessonClassification } from "@/types/lesson";
 
 export function ensureConsistentTimeBreakdown(activity: LessonActivity): LessonActivityTimeBreakdown {
@@ -653,6 +654,13 @@ ${vtWorkflow.stepsSummary.map((s) => `  * ${s}`).join("\n")}` : "";
     ? `\nPHẢN HỒI CẦN SỬA ĐỔI TỪ LẦN TRƯỚC:\n${options.feedback}\nBẮT BUỘC: Sửa triệt để các vấn đề trên; đảm bảo hoạt động triển khai đầy đủ các mục tiêu phân bổ. Tuyệt đối KHÔNG bỏ sót bất kỳ mục tiêu nào.`
     : "";
 
+  const teacherGuideBlock = input.teacherGuideContext?.trim()
+    ? `\n${buildTeacherGuidePromptSection({
+        ...input,
+        teacherGuideContext: input.teacherGuideContext.trim().slice(0, 4500),
+      })}\n`
+    : "";
+
   const prompt = `Soạn CHI TIẾT ĐƠN VỊ PHA: ${phaseLabel.toUpperCase()} (ID: "${activityId}").
 Bài: "${identity.lessonTitle}" - Tiết ${periodNumber}/${identity.periods} (Trọng tâm tiết: ${periodBlueprint.periodBlueprint.focus}) - Thời lượng pha: ${durationMins} phút.
 Môn: ${input.subject} - Lớp: ${input.grade}.
@@ -666,7 +674,7 @@ DỮ LIỆU ĐÃ KHÓA BẮT BUỘC TUÂN THỦ:
 - DỮ KIỆN SGK BẮT BUỘC PHẢI TRIỂN KHAI 100% TRONG PHA NÀY:
 ${JSON.stringify(phaseMandatorySources.length ? phaseMandatorySources : allEvidence.filter((s) => periodSourceIds.has(s.id)).map((s) => ({ id: s.id, kind: s.kind, label: s.label, text: s.text, page: s.page })))}
 ${samePeriodOtherSources.length ? `- Dữ kiện cùng Tiết ${periodNumber} đã/sẽ triển khai ở pha khác (chỉ nối mạch, KHÔNG làm trùng hoặc làm thay): ${JSON.stringify(samePeriodOtherSources)}` : ""}
-${otherPeriodForbiddenSources.length ? `- DỮ KIỆN THUỘC TIẾT KHÁC — TUYỆT ĐỐI CẤM DẠY TRƯỚC HOẶC LẶP LẠI Ở PHA NÀY: ${JSON.stringify(otherPeriodForbiddenSources)}` : ""}
+${otherPeriodForbiddenSources.length ? `- DỮ KIỆN THUỘC TIẾT KHÁC — TUYỆT ĐỐI CẤM DẠY TRƯỚC HOẶC LẶP LẠI Ở PHA NÀY: ${JSON.stringify(otherPeriodForbiddenSources)}` : ""}${teacherGuideBlock}
 
 QUY TẮC SƯ PHẠM:
 ${subjectGuidance}
@@ -860,12 +868,16 @@ export async function repairStagedPhase(
     .filter((s) => repairSourceIds.has(s.id))
     .map((s) => ({ id: s.id, label: s.label, text: s.text, page: s.page }));
 
+  const teacherGuideRepairBlock = input.teacherGuideContext?.trim()
+    ? `\nTham khảo định hướng/đáp án Sách giáo viên (SGV):\n${input.teacherGuideContext.trim().slice(0, 3500)}\n`
+    : "";
+
   const prompt = `SỬA ĐƠN VỊ PHA: ${currentPhase.phase} (ID: "${currentPhase.activity.id}", Tiết ${currentPhase.periodNumber}/${identity.periods} bài "${identity.lessonTitle}").
 Các vấn đề phát hiện từ bộ kiểm tra sư phạm:
 ${issues.map((i) => `- [${i.code}] ${i.message}`).join("\n")}
 
 Dữ kiện SGK BẮT BUỘC của pha này (bám nguyên văn, đủ 100% ý/hình/câu hỏi):
-${JSON.stringify(repairSources)}
+${JSON.stringify(repairSources)}${teacherGuideRepairBlock}
 
 Dữ liệu pha hiện tại:
 ${JSON.stringify({

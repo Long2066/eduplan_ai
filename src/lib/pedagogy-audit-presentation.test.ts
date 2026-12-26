@@ -51,9 +51,9 @@ describe("pedagogy audit presentation", () => {
       "Tiết 1: TV-READ-02: Thiếu bằng chứng.",
     ]);
     expect(groups).toEqual([
-      { label: "Toàn bài", periodNumber: undefined, issues: ["TV-UNI-01: Thiếu ngữ liệu."] },
-      { label: "Tiết 1", periodNumber: 1, issues: ["TV-READ-02: Thiếu bằng chứng."] },
-      { label: "Tiết 2", periodNumber: 2, issues: ["TV-WRITE-02: Thiếu bước chỉnh sửa."] },
+      { label: "Toàn bài", periodNumber: undefined, issues: ["Thiếu ngữ liệu."] },
+      { label: "Tiết 1", periodNumber: 1, issues: ["Thiếu bằng chứng."] },
+      { label: "Tiết 2", periodNumber: 2, issues: ["Thiếu bước chỉnh sửa."] },
     ]);
   });
 

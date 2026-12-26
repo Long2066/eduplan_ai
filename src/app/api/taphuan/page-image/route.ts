@@ -6,6 +6,7 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const bookKey = searchParams.get("bookKey");
   const pageParam = searchParams.get("page");
+  const kind = searchParams.get("kind") === "sgv" ? "sgv" : "sgk";
 
   if (!bookKey || !pageParam) {
     return NextResponse.json({ error: "Thiếu tham số bookKey hoặc page" }, { status: 400 });
@@ -21,8 +22,13 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Không tìm thấy sách trong danh mục chuẩn" }, { status: 404 });
   }
 
+  const targetReaderUrl = kind === "sgv" ? book.sgvReaderUrl : book.readerUrl;
+  if (!targetReaderUrl) {
+    return NextResponse.json({ error: "Không tìm thấy đường dẫn sách giáo viên tương ứng" }, { status: 404 });
+  }
+
   try {
-    const pages = await fetchTaphuanReaderPages(book.readerUrl);
+    const pages = await fetchTaphuanReaderPages(targetReaderUrl);
     if (page > pages.length) {
       return NextResponse.json(
         { error: `Số trang vượt quá tổng số trang của sách (1 - ${pages.length})` },

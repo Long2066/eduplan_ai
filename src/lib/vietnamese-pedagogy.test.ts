@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from "vitest";
 import {
+  isGrade1PhonicsTitle,
   classifyVietnameseLesson,
   getVietnameseChecklist,
   getCheckerFlagsForType,
@@ -14,6 +15,11 @@ import {
   vietnameseLessonTypeProfiles,
 } from "./vietnamese-pedagogy";
 import { classifierFixtures, makeInput } from "./vietnamese-fixtures";
+
+it.each(["Tập viết", "Kể chuyện", "Đọc hiểu", "Ôn tập", "Chính tả"])(
+  "loại %s khỏi bài học vần dù có cặp chữ",
+  (title) => expect(isGrade1PhonicsTitle("Lớp 1", title + " A a")).toBe(false),
+);
 
 // ─── CLASSIFIER TESTS ───
 
@@ -38,6 +44,32 @@ describe("classifyVietnameseLesson", () => {
       }
     });
   }
+
+  it("phân loại đúng bài học âm/chữ/vần lớp 1 không có chữ 'âm/vần' trong tiêu đề (VD: Bài 6: O o, Bài 12: g, gh, Bài 64: ươm, ươp)", () => {
+    const cases = [
+      { title: "Bài 6: O o", ocr: "1. Nhận biết. 2. Đọc: o, bò, cỏ. 3. Tô và viết: o. 4. Nói." },
+      { title: "Bài 1: A a", ocr: "Nhận biết. Đọc a, ba. Viết bảng con chữ a." },
+      { title: "Bài 7: Ô ô, Ơ ơ", ocr: "Đọc tiếng có ô, ơ. Viết bảng con." },
+      { title: "Bài 12: g, gh", ocr: "Đọc tiếng gà, ghế. Viết chữ g, gh." },
+      { title: "Bài 35: an, ăn, ân", ocr: "Đọc bàn, khăn, sân. Đánh vần." },
+      { title: "Bài 64: ươm, ươp", ocr: "Đọc bướm, mướp. Tô và viết." },
+    ];
+    for (const testCase of cases) {
+      const result = classifyVietnameseLesson(
+        makeInput({ grade: "Lớp 1", lessonTitle: testCase.title, periods: 2 }),
+        testCase.ocr,
+      );
+      expect(result.primaryType).toBe("phonics");
+      expect(result.confidence).toBe("high");
+    }
+
+    // Bài đọc hiểu lớp 1 tập 2 vẫn phải là reading
+    const readingCase = classifyVietnameseLesson(
+      makeInput({ grade: "Lớp 1", lessonTitle: "Bài đọc: Đi học", periods: 4 }),
+      "Đọc văn bản Đi học. Trả lời câu hỏi đọc hiểu. Ý chính bài thơ.",
+    );
+    expect(readingCase.primaryType).toBe("reading");
+  });
 
   it("trả mixed với confidence low khi OCR rỗng và tên bài rỗng", () => {
     const input = makeInput({ grade: "Lớp 3", lessonTitle: "" });

@@ -141,6 +141,19 @@ async function requiredSourceContext(jobId: string): Promise<StagedSourceContext
   return artifact.payload;
 }
 
+async function hydrateInputWithTeacherGuide(
+  jobId: string,
+  baseInput: ReturnType<typeof lessonInputFromPersisted>,
+): Promise<ReturnType<typeof lessonInputFromPersisted>> {
+  if (!baseInput.useTeacherGuide || baseInput.teacherGuideContext?.trim()) {
+    return baseInput;
+  }
+  const sourceContext = await readGenerationJobArtifact<StagedSourceContext>(jobId, { kind: "source-context" });
+  const teacherGuideText = sourceContext?.payload?.teacherGuide?.text?.trim();
+  if (!teacherGuideText) return baseInput;
+  return { ...baseInput, teacherGuideContext: teacherGuideText };
+}
+
 async function requiredSourceFacts(jobId: string): Promise<StagedSourceFactsArtifact> {
   const artifact = await readGenerationJobArtifact<StagedSourceFactsArtifact>(jobId, { kind: "source-facts" });
   if (!artifact) throw new Error("Không tìm thấy dữ kiện nguồn (source-facts) đã lưu.");
@@ -766,7 +779,8 @@ async function executeSourcePreparationStepV2(ctx: ExecutionContext): Promise<vo
   const persistedInput = await requiredInputArtifact(job.id);
   const input = lessonInputFromPersisted(persistedInput);
   const ocr = await requiredOcrArtifact(job.id);
-  const sourceContext = await prepareStagedSourceContext(input, ocr.sourceHashes, ocr.text);
+  const plan = job.quotaReservation?.plan === "plus" ? "plus" : "free";
+  const sourceContext = await prepareStagedSourceContext(input, ocr.sourceHashes, ocr.text, { plan });
 
   await commitGenerationJobCheckpoint(job.id, uid, owner, epoch, {
     expectedStage: "source-preparation",
@@ -826,7 +840,7 @@ async function executeSourceFactsStepV2(ctx: ExecutionContext): Promise<void> {
 async function executeSectionOutcomesStepV2(ctx: ExecutionContext): Promise<void> {
   const { job, uid, owner, epoch } = ctx;
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const input = await hydrateInputWithTeacherGuide(job.id, lessonInputFromPersisted(persistedInput));
   const sourceFacts = await requiredSourceFacts(job.id);
 
   const existing = await readGenerationJobArtifact<StagedOutcomesArtifact>(job.id, { kind: "section-outcomes" });
@@ -865,7 +879,7 @@ async function executeSectionOutcomesStepV2(ctx: ExecutionContext): Promise<void
 async function executeLessonMapStepV2(ctx: ExecutionContext): Promise<void> {
   const { job, uid, owner, epoch } = ctx;
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const input = await hydrateInputWithTeacherGuide(job.id, lessonInputFromPersisted(persistedInput));
   const sourceFacts = await requiredSourceFacts(job.id);
   const outcomes = await requiredOutcomes(job.id);
 
@@ -909,7 +923,7 @@ async function executeLessonMapStepV2(ctx: ExecutionContext): Promise<void> {
 async function executePeriodBlueprintStepV2(ctx: ExecutionContext): Promise<void> {
   const { job, uid, owner, epoch } = ctx;
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const input = await hydrateInputWithTeacherGuide(job.id, lessonInputFromPersisted(persistedInput));
   const sourceFacts = await requiredSourceFacts(job.id);
   const outcomes = await requiredOutcomes(job.id);
   const lessonMap = await requiredLessonMap(job.id);
@@ -1037,7 +1051,7 @@ async function executeSectionMaterialsStepV2(ctx: ExecutionContext): Promise<voi
 async function executePeriodPhaseStepV2(ctx: ExecutionContext): Promise<void> {
   const { job, uid, owner, epoch } = ctx;
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const input = await hydrateInputWithTeacherGuide(job.id, lessonInputFromPersisted(persistedInput));
   const sourceFacts = await requiredSourceFacts(job.id);
   const outcomes = await requiredOutcomes(job.id);
   const lessonMap = await requiredLessonMap(job.id);
@@ -1498,7 +1512,7 @@ function hasUnrepairableFatalFinding(finalArtifact: StagedFinalArtifact) {
 async function executePhaseRepairStepV2(ctx: ExecutionContext): Promise<void> {
   const { job, uid, owner, epoch } = ctx;
   const persistedInput = await requiredInputArtifact(job.id);
-  const input = lessonInputFromPersisted(persistedInput);
+  const input = await hydrateInputWithTeacherGuide(job.id, lessonInputFromPersisted(persistedInput));
 
   const sourceFacts = await requiredSourceFacts(job.id);
   const outcomes = await requiredOutcomes(job.id);

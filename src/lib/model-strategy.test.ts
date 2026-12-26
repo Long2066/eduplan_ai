@@ -215,5 +215,51 @@ describe("getPlanModelStrategy", () => {
     expect(strategy.repair.model).toBe("gpt-5.6-terra");
     expect(strategy.detail.fallbackModel).toBe("gpt-5.4-mini");
   });
+
+  it("auto-routes gateway blueprint/repair to fast text model and equips detail with automatic fast fallback in gateway_only mode", () => {
+    const strategy = getPlanModelStrategy("free", {
+      gateway: {
+        enabled: true,
+        routingMode: "gateway_only",
+        baseUrl: "https://gateway.example.test/v1",
+        apiKey: "gw-key",
+        freeModel: "gpt-6-luna",
+        freeFallbackModel: "",
+        freeOcrModel: "gpt-5.6-luna",
+        plusModel: "gpt-6-luna",
+        plusFallbackModel: "",
+        plusOcrModel: "gpt-5.6-luna",
+        openaiApiKey: "",
+        openaiModel: "gpt-5.4-mini",
+        openaiFreeModel: "gpt-5.4-mini",
+        openaiPlusModel: "gpt-5.6-terra",
+        openaiFreeOcrModel: "gpt-4o-mini",
+        openaiPlusOcrModel: "gpt-4o-mini",
+      },
+    });
+
+    expect(strategy.blueprint).toMatchObject({
+      provider: "gateway",
+      model: "gpt-6-luna",
+      reasoningEffort: "none",
+      fallbackProvider: "gateway",
+      fallbackModel: "gpt-5.6-luna",
+    });
+    expect(strategy.detail).toMatchObject({
+      provider: "gateway",
+      model: "gpt-6-luna",
+      reasoningEffort: "low",
+      fallbackProvider: "gateway",
+      fallbackModel: "gpt-5.6-luna",
+      fallbackReasoningEffort: "low",
+    });
+    expect(strategy.repair).toMatchObject({
+      provider: "gateway",
+      model: "gpt-6-luna",
+      reasoningEffort: "none",
+      fallbackProvider: "gateway",
+      fallbackModel: "gpt-5.6-luna",
+    });
+  });
 });
 

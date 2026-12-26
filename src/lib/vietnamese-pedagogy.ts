@@ -36,7 +36,7 @@ const signalRules: SignalRule[] = [
   {
     type: "phonics",
     titleKeywords: /\b(âm|chữ|vần|học vần|bài\s+\d+[.:]\s*(âm|chữ|vần))/i,
-    ocrKeywords: /ghép (tiếng|vần)|đánh vần|phân tích tiếng|tiếng\s+mới|âm\s+đầu|vần\s+(mới|ôn)|nối tiếng/i,
+    ocrKeywords: /ghép (tiếng|vần)|đánh vần|phân tích tiếng|tiếng\s+mới|âm\s+đầu|vần\s+(mới|ôn)|nối tiếng|tô và viết|viết bảng con|tiếng có\s+(?:âm|chữ|vần|\b[aăâeêioôơuưy]\b)|chữ ghi âm|mô hình tiếng/i,
     weight: 10,
     gradeBands: ["Lớp 1-2"],
   },
@@ -124,6 +124,84 @@ export function isVietnameseSubjectName(subject: unknown): boolean {
   return /^(tiếng\s*việt|tieng\s*viet)$/i.test(String(subject || "").trim());
 }
 
+const VIETNAMESE_TONE_MARK_PATTERN = /[áàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i;
+const PHONICS_VOWEL_START_RHYME_PATTERN = /^[aăâeêioôơuưy][aăâeêioôơuưybcdfghklmnpqrstvwx]{0,4}$/i;
+const PHONICS_CONSONANT_TOKEN_PATTERN = /^(?:b|c|ch|d|đ|g|gh|gi|h|k|kh|l|m|n|ng|ngh|nh|p|ph|q|qu|r|s|t|th|tr|v|x)$/i;
+
+/**
+ * Detect Grade 1 KNTT Tập 1 phonics lesson titles that omit explicit words like "âm/vần",
+ * e.g. "Bài 6: O o", "Bài 1: A a", "Bài 7: Ô ô, Ơ ơ", "Bài 12: g, gh", "Bài 42. ao eo",
+ * "Bài 64: ươm, ươp", "Bài 9: Dấu huyền, dấu sắc".
+ */
+function excludesPhonicsTitle(title: string): boolean {
+  return /\b(?:bai\s*doc|tap\s*doc|doc\s*hieu|on\s*tap|ke\s*chuyen|tap\s*viet|chinh\s*ta)\b/i.test(stripDiacritics(title));
+}
+
+export function isGrade1PhonicsTitle(grade: string, rawTitle: string): boolean {
+  if (!/lớp\s*1\b|grade\s*1\b/i.test(grade || "")) return false;
+  const trimmed = String(rawTitle || "").normalize("NFC").trim();
+  if (!trimmed) return false;
+  if (excludesPhonicsTitle(trimmed)) {
+    return false;
+  }
+
+  const core = trimmed
+    .replace(/^bài\s+\d+\s*[.:–—-]?\s*/i, "")
+    .trim();
+  if (!core || core.length > 36) return false;
+
+  // Case 1: Tone-mark lessons (e.g. "Dấu sắc, dấu huyền", "Thanh hỏi, thanh ngã")
+  if (/^(?:(?:dấu|thanh)\s+(?:sắc|huyền|hỏi|ngã|nặng|ngang)[\s,;/-]*)+$/i.test(core)) {
+    return true;
+  }
+
+  const tokens = core.split(/[\s,;\/–—-]+/).filter(Boolean);
+  if (!tokens.length || tokens.length > 6) return false;
+
+  // Case 2: Uppercase-lowercase letter pair(s), e.g. "O o", "A a", "Ô ô, Ơ ơ", "D d, Đ đ"
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    const first = tokens[i]!;
+    const second = tokens[i + 1]!;
+    if (first.length <= 2 && first.toLowerCase() === second.toLowerCase() && first !== second) {
+      return true;
+    }
+  }
+
+  // Case 3: Comma/slash-separated short letters/digraphs/rhymes, e.g. "g, gh", "an, ăn, ân", "ươm, ươp"
+  if (/[,\/]/.test(core)) {
+    const parts = core.split(/[,\/]+/).map((p) => p.trim()).filter(Boolean);
+    if (
+      parts.length >= 2 &&
+      parts.every((part) => {
+        const sub = part.split(/\s+/).filter(Boolean);
+        return sub.every(
+          (tok) =>
+            !VIETNAMESE_TONE_MARK_PATTERN.test(tok) &&
+            (PHONICS_VOWEL_START_RHYME_PATTERN.test(tok) || PHONICS_CONSONANT_TOKEN_PATTERN.test(tok)),
+        );
+      })
+    ) {
+      return true;
+    }
+  }
+
+  // Case 4: Space-separated toneless rhyme/letter cluster, e.g. "ao eo", "an ăn ân", "ươm ươp", "g gh"
+  if (
+    tokens.length >= 1 &&
+    tokens.length <= 4 &&
+    tokens.every(
+      (tok) =>
+        !VIETNAMESE_TONE_MARK_PATTERN.test(tok) &&
+        (PHONICS_VOWEL_START_RHYME_PATTERN.test(tok) || PHONICS_CONSONANT_TOKEN_PATTERN.test(tok)),
+    ) &&
+    tokens.some((tok) => PHONICS_VOWEL_START_RHYME_PATTERN.test(tok) || tok.length === 1)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function classifyVietnameseLesson(
   input: LessonInput,
   ocrText: string,
@@ -132,6 +210,7 @@ export function classifyVietnameseLesson(
   const title = normalizeText(`${input.lessonTitle || ""} ${input.subject || ""}`);
   const ocr = normalizeText(ocrText || "");
   const specialRequest = normalizeText(input.specialRequest || "");
+  const grade1PhonicsMatch = isGrade1PhonicsTitle(input.grade, input.lessonTitle || "");
 
   // Also prepare stripped-diacritics versions for fallback matching
   const titleStripped = stripDiacritics(`${input.lessonTitle || ""} ${input.subject || ""}`);
@@ -139,18 +218,30 @@ export function classifyVietnameseLesson(
 
   const scores = new Map<VietnameseLessonType, ScoredType>();
 
+  if (grade1PhonicsMatch) {
+    scores.set("phonics", {
+      type: "phonics",
+      score: 26,
+      evidence: [`Tên bài học âm/chữ/vần lớp 1: "${input.lessonTitle}"`],
+    });
+  }
+
   for (const rule of signalRules) {
     // Skip rules that don't apply to this grade band
     if (rule.gradeBands && !rule.gradeBands.includes(gradeBand)) continue;
+    if (rule.type === "phonics" && excludesPhonicsTitle(input.lessonTitle || "")) continue;
 
     const entry: ScoredType = scores.get(rule.type) || { type: rule.type, score: 0, evidence: [] };
 
+    // Do not let generic "Bài N:" trigger reading when the title is a Grade 1 phonics lesson
+    const skipGenericReadingTitle = rule.type === "reading" && grade1PhonicsMatch;
+
     // Title match is strongest signal (try NFC first, then stripped)
-    if (rule.titleKeywords.test(title)) {
+    if (!skipGenericReadingTitle && rule.titleKeywords.test(title)) {
       const match = title.match(rule.titleKeywords);
       entry.score += rule.weight * 2;
       entry.evidence.push(`Tên bài khớp: "${match?.[0] || rule.type}"`);
-    } else {
+    } else if (!skipGenericReadingTitle) {
       const strippedPattern = stripRegexDiacritics(rule.titleKeywords);
       if (strippedPattern.test(titleStripped)) {
         const match = titleStripped.match(strippedPattern);
@@ -1097,7 +1188,7 @@ export function getVietnameseGradeWorkflow(
   const title = (input.lessonTitle || "").toLowerCase();
 
   if (gradeNum === 1) {
-    if (type === "phonics" || /âm|vần|chữ/i.test(title)) {
+    if (type === "phonics" || (!excludesPhonicsTitle(title) && /âm|vần|chữ/i.test(title))) {
       return vietnameseGradeWorkflows["grade1-phonics-2p"];
     }
     if (periods >= 3 || /tập\s*2|đọc hiểu|bài đọc/i.test(title)) {

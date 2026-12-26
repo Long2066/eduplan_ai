@@ -1,13 +1,40 @@
+import { createHash } from "node:crypto";
 import sharp from "sharp";
 import { getTaphuanBookByKey, taphuanCatalog } from "@/lib/taphuan-catalog";
+import { findMatchingLessonEntry } from "@/lib/taphuan-lesson-index";
 import { fetchTaphuanReaderPages, fetchTaphuanPageBuffer } from "@/lib/taphuan-reader";
 import { getCachedAiGatewaySettings } from "@/lib/model-strategy";
+import { remainingGenerationMs } from "@/lib/generation/runtime";
 import type {
   DetectedVisualBox,
   LessonActivity,
   LessonActivityVisual,
+  LessonInput,
+  LessonPlan,
   UploadedAsset,
 } from "@/types/lesson";
+
+export const MAX_LESSON_VISUALS_TOTAL_BYTES = 560_000;
+const FIRESTORE_SAFE_LESSON_BYTES = 760_000;
+
+const CROP_CONFIG = {
+  targetMaxWidth: 1280,
+  quality: 92,
+  upscaleThreshold: 720,
+  maxUpscale: 1.5,
+  maxCacheEntries: 16,
+  maxCacheBytes: 64 * 1024 * 1024,
+  cacheTtlMs: 15 * 60_000,
+} as const;
+
+const BUDGET_ENCODING_PROFILES = [
+  { maxWidth: 1280, quality: 92 },
+  { maxWidth: 1024, quality: 88 },
+  { maxWidth: 880, quality: 84 },
+  { maxWidth: 720, quality: 80 },
+  { maxWidth: 560, quality: 76 },
+  { maxWidth: 420, quality: 72 },
+] as const;
 
 export type NormalizedBoundingBox = {
   /** 0 to 1 or 0 to 1000 */
@@ -20,6 +47,7 @@ export type NormalizedBoundingBox = {
 export type CropOptions = {
   paddingPercent?: number;
   maxWidth?: number;
+  quality?: number;
   format?: "png" | "jpeg";
 };
 
@@ -28,12 +56,151 @@ export type AttachSgkCropOptions = {
   grade?: number;
   lessonType?: string;
   periodNumber?: number;
+  totalPeriods?: number;
+  usedVisualKeys?: Set<string>;
   paddingPercent?: number;
+  maxWidth?: number;
+  maxVisualBytes?: number;
 };
+
+const MAX_AUTO_HYDRATED_SGK_PAGES = 10;
+const MAX_VISUAL_DETECTION_CACHE = 256;
+
+async function mapLimited<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (true) {
+        const idx = cursor++;
+        if (idx >= items.length) break;
+        results[idx] = await worker(items[idx]!, idx);
+      }
+    }),
+  );
+  return results;
+}
+
+function normalizeBox(box: NormalizedBoundingBox): NormalizedBoundingBox {
+  const maxVal = Math.max(
+    Number(box.ymin) || 0,
+    Number(box.xmin) || 0,
+    Number(box.ymax) || 0,
+    Number(box.xmax) || 0,
+  );
+  const scale = maxVal > 1 ? 1000 : 1;
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  let ymin = clamp01((Number(box.ymin) || 0) / scale);
+  let xmin = clamp01((Number(box.xmin) || 0) / scale);
+  let ymax = clamp01((Number(box.ymax) || 0) / scale);
+  let xmax = clamp01((Number(box.xmax) || 0) / scale);
+  if (ymin > ymax) [ymin, ymax] = [ymax, ymin];
+  if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
+  return { ymin, xmin, ymax, xmax };
+}
+
+/**
+ * Tự động khôi phục danh sách trang SGK từ thư mục sách điện tử (taphuan-lesson-index)
+ * nếu client gửi lên uploadedAssets rỗng (ví dụ: người dùng tải lại trang / khôi phục bản nháp).
+ */
+export function resolveSgkAssetsForInput(input: LessonInput): UploadedAsset[] {
+  const existing = (input.uploadedAssets || []).filter(
+    (a) =>
+      a.type === "image"
+      && ((a.dataUrl && a.dataUrl.startsWith("data:image/")) || (a.taphuanBookKey && typeof a.taphuanPage === "number" && a.taphuanPage > 0)),
+  );
+  if (existing.length > 0) {
+    return existing;
+  }
+
+  const matchedLesson = findMatchingLessonEntry({
+    selectedLessonId: input.selectedLessonId,
+    grade: input.grade,
+    subject: input.subject,
+    bookVolume: input.bookVolume,
+    lessonTitle: input.lessonTitle,
+  });
+
+  if (!matchedLesson?.sgkPages?.length) {
+    return [];
+  }
+
+  const book = getTaphuanBookByKey(matchedLesson.bookKey);
+  const bookPrefix = book?.title || matchedLesson.bookKey;
+
+  return matchedLesson.sgkPages.slice(0, MAX_AUTO_HYDRATED_SGK_PAGES).map((pageNum, idx) => ({
+    id: `auto-sgk-${matchedLesson.bookKey}-p${pageNum}`,
+    name: `${bookPrefix} - Trang ${pageNum}.jpg`,
+    type: "image" as const,
+    order: idx + 1,
+    mimeType: "image/jpeg",
+    taphuanBookKey: matchedLesson.bookKey,
+    taphuanPage: pageNum,
+  }));
+}
+
+/**
+ * Tải trước ảnh SGK nén gọn (dataUrl) cho OCR & cắt ảnh khi client chưa đính kèm uploadedAssets
+ * nhưng đã xác định được bài học trong danh mục SGK.
+ */
+export async function hydrateSgkAssetsFromCatalog(input: LessonInput): Promise<UploadedAsset[]> {
+  const existing = input.uploadedAssets || [];
+  const hasExistingImages = existing.some((a) => a.type === "image");
+  const allImagesHaveData =
+    hasExistingImages
+    && existing.every((a) => a.type !== "image" || (Boolean(a.dataUrl) && a.dataUrl!.startsWith("data:image/")));
+  if (allImagesHaveData) {
+    return existing;
+  }
+
+  const resolved = hasExistingImages ? existing : resolveSgkAssetsForInput(input);
+  if (!resolved.length) {
+    return existing;
+  }
+
+  const gradeNum = parseInt(String(input.grade || "").replace(/\D/g, ""), 10) || 1;
+  let pagesLoaded = 0;
+  const hydrated = await mapLimited(resolved, 2, async (asset): Promise<UploadedAsset> => {
+    if (asset.type !== "image" || (asset.dataUrl && asset.dataUrl.startsWith("data:image/"))) {
+      return asset;
+    }
+    try {
+      const highRes = await resolveHighResAssetBuffer(asset, gradeNum);
+      if (!highRes) return asset;
+      const ocrOptimized = await sharp(highRes, { limitInputPixels: 60_000_000 })
+        .resize({ width: 1280, withoutEnlargement: true })
+        .flatten({ background: "#ffffff" })
+        .jpeg({ quality: 82 })
+        .toBuffer();
+      pagesLoaded += 1;
+      return {
+        ...asset,
+        dataUrl: bufferToDataUrl(ocrOptimized, "image/jpeg"),
+        mimeType: "image/jpeg",
+      };
+    } catch {
+      return asset;
+    }
+  });
+
+  if (pagesLoaded > 0) {
+    console.info("[sgk-crop] Auto-hydrated SGK assets from catalog", {
+      lessonId: input.selectedLessonId || input.lessonTitle,
+      subject: input.subject,
+      pagesLoaded,
+    });
+  }
+  return hydrated;
+}
 
 export function parseDataUrlToBuffer(dataUrl: string): { buffer: Buffer; mimeType: string } | null {
   if (!dataUrl || typeof dataUrl !== "string") return null;
-  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  const match = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
   if (!match) return null;
   try {
     return {
@@ -49,17 +216,106 @@ export function bufferToDataUrl(buffer: Buffer, mimeType = "image/png"): string 
   return `data:${mimeType};base64,${buffer.toString("base64")}`;
 }
 
+// ─── LRU RAM CACHE FOR HIGH-RES ORIGINAL PUBLISHER PNGs (taphuan.nxbgd.vn) ───
+
+type CachedOriginalPage = {
+  buffer: Buffer;
+  expiresAt: number;
+};
+
+const originalPageCache = new Map<string, CachedOriginalPage>();
+const pendingOriginalPages = new Map<string, Promise<Buffer | null>>();
+let originalPageCacheBytes = 0;
+
+function storeOriginalPageInCache(key: string, buffer: Buffer) {
+  if (buffer.length > CROP_CONFIG.maxCacheBytes) return;
+  const prev = originalPageCache.get(key);
+  if (prev) {
+    originalPageCacheBytes -= prev.buffer.length;
+    originalPageCache.delete(key);
+  }
+  while (
+    originalPageCache.size >= CROP_CONFIG.maxCacheEntries ||
+    originalPageCacheBytes + buffer.length > CROP_CONFIG.maxCacheBytes
+  ) {
+    const oldest = originalPageCache.keys().next().value;
+    if (oldest === undefined) break;
+    originalPageCacheBytes -= originalPageCache.get(oldest)!.buffer.length;
+    originalPageCache.delete(oldest);
+  }
+  originalPageCache.set(key, {
+    buffer,
+    expiresAt: Date.now() + CROP_CONFIG.cacheTtlMs,
+  });
+  originalPageCacheBytes += buffer.length;
+}
+
+/**
+ * Ưu tiên tải bản PNG gốc độ phân giải cao từ taphuan.nxbgd.vn (có cache LRU & chống tải trùng),
+ * giúp ảnh cắt đạt độ nét siêu căng thay vì cắt lại từ ảnh đã nén ở trình duyệt.
+ */
+export async function resolveHighResAssetBuffer(
+  asset: UploadedAsset,
+  defaultGrade?: number,
+): Promise<Buffer | null> {
+  const bookKey = asset.taphuanBookKey;
+  const page = asset.taphuanPage;
+
+  if (bookKey && typeof page === "number" && Number.isInteger(page) && page > 0) {
+    const key = `${bookKey}:${page}`;
+    const cached = originalPageCache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      originalPageCache.delete(key);
+      originalPageCache.set(key, cached);
+      return cached.buffer;
+    }
+
+    try {
+      let inflight = pendingOriginalPages.get(key);
+      if (!inflight) {
+        inflight = (async () => {
+          const book = getTaphuanBookByKey(bookKey);
+          if (!book) return null;
+          const pages = await fetchTaphuanReaderPages(book.readerUrl);
+          if (page > pages.length) return null;
+          const { buffer } = await fetchTaphuanPageBuffer(pages[page - 1]);
+          const meta = await sharp(buffer, { limitInputPixels: 60_000_000 }).metadata();
+          if (!meta.width || !meta.height) return null;
+          storeOriginalPageInCache(key, buffer);
+          return buffer;
+        })().finally(() => {
+          pendingOriginalPages.delete(key);
+        });
+        pendingOriginalPages.set(key, inflight);
+      }
+      const highRes = await inflight;
+      if (highRes) return highRes;
+    } catch {
+      // Fallback safely to asset.dataUrl
+    }
+  }
+
+  const resolved = await ensureAssetDataUrl(asset, defaultGrade);
+  if (resolved.dataUrl) {
+    const parsed = parseDataUrlToBuffer(resolved.dataUrl);
+    if (parsed) return parsed.buffer;
+  }
+  return null;
+}
+
 /**
  * Cắt ảnh SGK theo bounding box với Smart Padding (chống chém cụt nét chữ, đề bài, dấu thanh)
- * và tự động co dãn vừa vặn cột GV trong bảng 2 cột DOCX (~6.5cm - 7.5cm).
+ * và xuất High-DPI sắc nét (mặc định tối đa 1280px ~465 DPI cho cột GV 7cm trong Word A4,
+ * Lanczos3 + unsharp mask + JPEG 4:4:4 quality 92).
  */
 export async function cropImageWithPadding(
   imageInput: Buffer | string,
   box: NormalizedBoundingBox,
   options: CropOptions = {},
 ): Promise<{ buffer: Buffer; dataUrl: string; width: number; height: number } | null> {
-  const paddingPercent = options.paddingPercent ?? 0.06; // 6% an toàn viền
-  const targetMaxWidth = options.maxWidth ?? 320; // Phù hợp độ rộng cột GV ~6.5cm trong Word DOCX
+  const paddingPercent = options.paddingPercent ?? 0.06;
+  const targetMaxWidth = Math.max(1, Math.floor(options.maxWidth ?? CROP_CONFIG.targetMaxWidth));
+  const jpegQuality = Math.min(100, Math.max(60, Math.round(options.quality ?? CROP_CONFIG.quality)));
 
   let inputBuffer: Buffer;
   if (typeof imageInput === "string") {
@@ -71,22 +327,14 @@ export async function cropImageWithPadding(
   }
 
   try {
-    const image = sharp(inputBuffer);
+    const image = sharp(inputBuffer, { limitInputPixels: 60_000_000 });
     const metadata = await image.metadata();
     const origWidth = metadata.width || 800;
     const origHeight = metadata.height || 1000;
 
-    // Chuẩn hóa tọa độ: nếu box ở thang 0-1000, đưa về 0-1
-    let ymin = box.ymin > 1 ? box.ymin / 1000 : box.ymin;
-    let xmin = box.xmin > 1 ? box.xmin / 1000 : box.xmin;
-    let ymax = box.ymax > 1 ? box.ymax / 1000 : box.ymax;
-    let xmax = box.xmax > 1 ? box.xmax / 1000 : box.xmax;
+    // Chuẩn hóa tọa độ thống nhất theo thang 0-1000 hoặc 0-1 cho cả 4 cạnh
+    const { ymin, xmin, ymax, xmax } = normalizeBox(box);
 
-    // Đảm bảo min < max
-    if (ymin > ymax) [ymin, ymax] = [ymax, ymin];
-    if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
-
-    // Chuyển sang pixel thực tế
     let left = Math.round(xmin * origWidth);
     let top = Math.round(ymin * origHeight);
     let right = Math.round(xmax * origWidth);
@@ -95,7 +343,6 @@ export async function cropImageWithPadding(
     const boxW = right - left;
     const boxH = bottom - top;
 
-    // Bổ sung Smart Padding để không chém lẹm dấu thanh, nét chữ và đường kẻ ô li
     const padX = Math.round(boxW * paddingPercent);
     const padY = Math.round(boxH * paddingPercent);
 
@@ -107,26 +354,44 @@ export async function cropImageWithPadding(
     const cropWidth = Math.min(origWidth - left, Math.max(1, right - left));
     const cropHeight = Math.min(origHeight - top, Math.max(1, bottom - top));
 
-    let pipeline = sharp(inputBuffer).extract({
+    // Giữ độ nét cao: co về targetMaxWidth nếu quá lớn, hoặc upscale nhẹ Lanczos3 tối đa 1.5x (tối đa 900px) nếu vùng nguồn hơi nhỏ
+    let outWidth = cropWidth;
+    if (cropWidth > targetMaxWidth) {
+      outWidth = targetMaxWidth;
+    } else if (cropWidth < CROP_CONFIG.upscaleThreshold && targetMaxWidth >= CROP_CONFIG.upscaleThreshold) {
+      outWidth = Math.min(targetMaxWidth, Math.min(900, Math.round(cropWidth * CROP_CONFIG.maxUpscale)));
+    }
+    const outHeight = Math.max(1, Math.round((cropHeight * outWidth) / cropWidth));
+
+    let pipeline = sharp(inputBuffer, { limitInputPixels: 60_000_000 }).extract({
       left,
       top,
       width: cropWidth,
       height: cropHeight,
     });
 
-    // Resize nếu lớn hơn maxWidth để giữ bảng DOCX không bị bung cột
-    let outWidth = cropWidth;
-    let outHeight = cropHeight;
-    if (cropWidth > targetMaxWidth) {
-      outWidth = targetMaxWidth;
-      outHeight = Math.round((cropHeight * targetMaxWidth) / cropWidth);
-      pipeline = pipeline.resize(outWidth, outHeight, { fit: "inside" });
+    if (outWidth !== cropWidth || outHeight !== cropHeight) {
+      pipeline = pipeline.resize(outWidth, outHeight, {
+        fit: "inside",
+        kernel: sharp.kernel.lanczos3,
+      });
     }
+
+    // Tăng độ sắc nét biên chữ, ký hiệu toán, đường kẻ ô li
+    pipeline = pipeline.sharpen({ sigma: 0.65, m1: 0.8, m2: 1.8 });
 
     const isPng = options.format === "png";
     const outBuffer = isPng
-      ? await pipeline.png({ quality: 85, compressionLevel: 8 }).toBuffer()
-      : await pipeline.jpeg({ quality: 78, mozjpeg: true }).toBuffer();
+      ? await pipeline.png({ compressionLevel: 9, adaptiveFiltering: true }).toBuffer()
+      : await pipeline
+          .flatten({ background: "#ffffff" })
+          .jpeg({
+            quality: jpegQuality,
+            chromaSubsampling: "4:4:4",
+            mozjpeg: true,
+          })
+          .toBuffer();
+
     const dataUrl = bufferToDataUrl(outBuffer, isPng ? "image/png" : "image/jpeg");
 
     return {
@@ -141,51 +406,124 @@ export async function cropImageWithPadding(
   }
 }
 
-// ─── PHƯƠNG ÁN A: BẢN ĐỒ VÙNG HỌC LIỆU DỰ PHÒNG CHUẨN SƯ PHẠM (PEDAGOGICAL FALLBACKS) ───
-// Tuyệt đối KHÔNG cắt văn bản đọc, câu hỏi bài tập hay danh sách từ ngữ thành ảnh.
-// Chỉ cắt: Tranh minh họa, Mẫu chữ ô li, Mô hình toán học, Sơ đồ/lược đồ.
+async function cropWithinByteBudget(
+  source: Buffer | string,
+  box: NormalizedBoundingBox,
+  paddingPercent: number,
+  maxBytes?: number,
+  requestedMaxWidth?: number,
+) {
+  if (maxBytes === undefined) {
+    return cropImageWithPadding(source, box, {
+      paddingPercent,
+      maxWidth: requestedMaxWidth ?? CROP_CONFIG.targetMaxWidth,
+      quality: CROP_CONFIG.quality,
+    });
+  }
+  if (maxBytes <= 0) {
+    return null;
+  }
+
+  const profiles = [
+    ...BUDGET_ENCODING_PROFILES,
+    { maxWidth: 360, quality: 70 },
+  ] as const;
+
+  for (const profile of profiles) {
+    const cappedWidth = requestedMaxWidth ? Math.min(requestedMaxWidth, profile.maxWidth) : profile.maxWidth;
+    const crop = await cropImageWithPadding(source, box, {
+      paddingPercent,
+      maxWidth: cappedWidth,
+      quality: profile.quality,
+    });
+    if (!crop) return null;
+    const serializedBytes = Buffer.byteLength(crop.dataUrl, "utf8");
+    if (serializedBytes <= maxBytes) {
+      return crop;
+    }
+  }
+
+  return null;
+}
+
+// ─── BẢN ĐỒ VÙNG HỌC LIỆU DỰ PHÒNG CHUẨN SƯ PHẠM CHO TẤT CẢ 13 MÔN TIỂU HỌC ───
 
 export const STANDARD_GRADE1_REGIONS: Record<string, NormalizedBoundingBox> = {
-  warmup_recognition: { ymin: 60, xmin: 60, ymax: 330, xmax: 880 }, // Tranh nhận biết
-  phonics_model: { ymin: 330, xmin: 60, ymax: 560, xmax: 880 },      // Mô hình vần
-  handwriting_sample: { ymin: 820, xmin: 80, ymax: 960, xmax: 920 }, // Mẫu chữ viết chuẩn ô li
-  speaking_listening: { ymin: 520, xmin: 80, ymax: 940, xmax: 920 }, // Tranh chủ đề luyện nói
+  warmup_recognition: { ymin: 60, xmin: 60, ymax: 330, xmax: 880 },
+  phonics_model: { ymin: 330, xmin: 60, ymax: 560, xmax: 880 },
+  handwriting_sample: { ymin: 820, xmin: 80, ymax: 960, xmax: 920 },
+  speaking_listening: { ymin: 520, xmin: 80, ymax: 940, xmax: 920 },
 };
 
 export const STANDARD_GRADE2_5_REGIONS: Record<string, NormalizedBoundingBox> = {
-  reading_header_illustration: { ymin: 50, xmin: 60, ymax: 360, xmax: 940 }, // Tranh minh họa bài đọc
-  handwriting_sample: { ymin: 60, xmin: 80, ymax: 450, xmax: 920 },           // Mẫu chữ viết hoa chuẩn
-  speaking_illustration: { ymin: 220, xmin: 80, ymax: 720, xmax: 920 },        // Tranh chủ đề luyện nói
+  reading_header_illustration: { ymin: 50, xmin: 60, ymax: 360, xmax: 940 },
+  handwriting_sample: { ymin: 60, xmin: 80, ymax: 450, xmax: 920 },
+  speaking_illustration: { ymin: 220, xmin: 80, ymax: 720, xmax: 920 },
 };
 
 export const STANDARD_MATH_REGIONS: Record<string, NormalizedBoundingBox> = {
-  warmup_problem: { ymin: 50, xmin: 60, ymax: 340, xmax: 940 }, // Tranh tình huống mở đầu
-  concept_visual: { ymin: 340, xmin: 60, ymax: 580, xmax: 940 },// Que tính / Khối lập phương / Tia số
+  warmup_problem: { ymin: 50, xmin: 60, ymax: 360, xmax: 940 },
+  concept_visual: { ymin: 340, xmin: 60, ymax: 640, xmax: 940 },
 };
 
 export const STANDARD_NATURAL_SOCIAL_REGIONS: Record<string, NormalizedBoundingBox> = {
-  warmup_situation: { ymin: 50, xmin: 60, ymax: 340, xmax: 940 },    // Tranh tình huống khởi động
-  observation_figures: { ymin: 340, xmin: 60, ymax: 680, xmax: 940 }, // Cụm hình quan sát thực tế
-  experiment_practice: { ymin: 680, xmin: 60, ymax: 960, xmax: 940 }, // Sơ đồ thí nghiệm
+  warmup_situation: { ymin: 50, xmin: 60, ymax: 360, xmax: 940 },
+  observation_figures: { ymin: 340, xmin: 60, ymax: 700, xmax: 940 },
+  experiment_practice: { ymin: 660, xmin: 60, ymax: 960, xmax: 940 },
 };
 
 export const STANDARD_HISTORY_GEO_REGIONS: Record<string, NormalizedBoundingBox> = {
-  map_diagram: { ymin: 50, xmin: 60, ymax: 520, xmax: 940 },          // Lược đồ / Bản đồ
-  historical_artifacts: { ymin: 500, xmin: 60, ymax: 940, xmax: 940 }, // Ảnh tư liệu hiện vật di tích
+  map_diagram: { ymin: 50, xmin: 60, ymax: 540, xmax: 940 },
+  historical_artifacts: { ymin: 480, xmin: 60, ymax: 940, xmax: 940 },
 };
 
 export const STANDARD_ETHICS_REGIONS: Record<string, NormalizedBoundingBox> = {
-  scenario_illustration: { ymin: 60, xmin: 60, ymax: 540, xmax: 940 }, // Tranh tình huống
+  scenario_illustration: { ymin: 60, xmin: 60, ymax: 560, xmax: 940 },
+};
+
+export const STANDARD_MUSIC_REGIONS: Record<string, NormalizedBoundingBox> = {
+  song_illustration: { ymin: 60, xmin: 60, ymax: 540, xmax: 940 },
+  rhythm_activity: { ymin: 520, xmin: 60, ymax: 920, xmax: 940 },
+};
+
+export const STANDARD_ART_REGIONS: Record<string, NormalizedBoundingBox> = {
+  artwork_observation: { ymin: 60, xmin: 50, ymax: 560, xmax: 950 },
+  practice_model: { ymin: 540, xmin: 60, ymax: 930, xmax: 940 },
+};
+
+export const STANDARD_PE_REGIONS: Record<string, NormalizedBoundingBox> = {
+  movement_illustration: { ymin: 80, xmin: 60, ymax: 540, xmax: 940 },
+  game_formation: { ymin: 520, xmin: 60, ymax: 920, xmax: 940 },
+};
+
+export const STANDARD_ENGLISH_REGIONS: Record<string, NormalizedBoundingBox> = {
+  dialogue_scene: { ymin: 60, xmin: 50, ymax: 520, xmax: 950 },
+  vocabulary_pictures: { ymin: 500, xmin: 60, ymax: 920, xmax: 940 },
+};
+
+export const STANDARD_INFORMATICS_REGIONS: Record<string, NormalizedBoundingBox> = {
+  interface_diagram: { ymin: 70, xmin: 60, ymax: 540, xmax: 940 },
+  practice_steps: { ymin: 520, xmin: 60, ymax: 920, xmax: 940 },
+};
+
+export const STANDARD_TECHNOLOGY_REGIONS: Record<string, NormalizedBoundingBox> = {
+  product_model: { ymin: 70, xmin: 60, ymax: 550, xmax: 940 },
+  assembly_steps: { ymin: 530, xmin: 60, ymax: 930, xmax: 940 },
+};
+
+export const STANDARD_DEFAULT_REGIONS: Record<string, NormalizedBoundingBox> = {
+  primary_illustration: { ymin: 60, xmin: 60, ymax: 540, xmax: 940 },
+  secondary_visual: { ymin: 520, xmin: 60, ymax: 920, xmax: 940 },
 };
 
 export const VISION_LAYOUT_PROMPT = `Bạn là chuyên gia phân tích bố cục trang Sách Giáo Khoa (SGK) Tiểu học Việt Nam.
 Nhiệm vụ: Hãy phát hiện vị trí tọa độ Bounding Box [ymin, xmin, ymax, xmax] (thang đo chuẩn hóa từ 0 đến 1000) của các HỌC LIỆU HÌNH ẢNH / MINH HỌA TRỰC QUAN có trong trang sách này để đưa vào kế hoạch bài dạy.
 
 QUY TẮC PHÂN LOẠI HỌC LIỆU HÌNH ẢNH:
-1. "illustration": Tranh vẽ minh họa (tranh khởi động, tranh nhận biết bài học, tranh tình huống đời sống, tranh luyện nói, tranh kể chuyện theo tranh).
+1. "illustration": Tranh vẽ minh họa (tranh khởi động, tranh nhận biết bài học, tranh tình huống đời sống, tranh luyện nói, tranh kể chuyện theo tranh, hình vẽ động tác, tranh tác phẩm mĩ thuật, tranh tình huống tiếng Anh).
 2. "handwriting_sample": Mẫu chữ viết tay ô li (chữ cái, vần, từ hoặc câu được viết trên lưới dòng kẻ ô li 2 li / 4 li để học sinh tập viết).
 3. "math_model": Mô hình trực quan môn Toán (que tính, khối lập phương, tia số, bảng số, đồng hồ, cân đĩa, hình vẽ các đồ vật đếm).
-4. "diagram": Lược đồ, bản đồ môn Lịch sử - Địa lí, sơ đồ thí nghiệm, sơ đồ cấu tạo môn Khoa học / Tự nhiên và Xã hội.
+4. "diagram": Lược đồ, bản đồ môn Lịch sử - Địa lí, sơ đồ thí nghiệm, sơ đồ cấu tạo môn Khoa học / Tự nhiên và Xã hội, giao diện phần mềm Tin học, quy trình lắp ghép Công nghệ, bản nhạc/tiết tấu Âm nhạc.
 
 QUY TẮC BẮT BUỘC (LOẠI TRỪ):
 - TUYỆT ĐỐI KHÔNG LẤY:
@@ -207,36 +545,77 @@ Trả về DUY NHẤT một khối JSON hợp lệ theo cú pháp:
 
 const visualDetectionMemoryCache = new Map<string, DetectedVisualBox[]>();
 
-/**
- * PHƯƠNG ÁN B: Nhận diện Bounding Box thực tế bằng AI Vision
- * Phát hiện vị trí từng tranh vẽ minh họa, mẫu chữ ô li trên trang SGK.
- */
+function setVisualDetectionCache(key: string, value: DetectedVisualBox[]) {
+  if (visualDetectionMemoryCache.has(key)) {
+    visualDetectionMemoryCache.delete(key);
+  }
+  while (visualDetectionMemoryCache.size >= MAX_VISUAL_DETECTION_CACHE) {
+    const oldest = visualDetectionMemoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    visualDetectionMemoryCache.delete(oldest);
+  }
+  visualDetectionMemoryCache.set(key, value);
+}
+
 export async function detectVisualElementsWithAi(
   asset: UploadedAsset,
-  context: { subject?: string; grade?: number } = {},
+  context: { subject?: string; grade?: number; highResBuffer?: Buffer | null } = {},
 ): Promise<DetectedVisualBox[]> {
   if (Array.isArray(asset.detectedVisuals) && asset.detectedVisuals.length > 0) {
     return asset.detectedVisuals;
   }
+  if (process.env.VITEST === "true") {
+    return [];
+  }
+  // Nếu ngân sách thời gian toàn phiên tạo giáo án còn ít (< 28s), bỏ qua gọi Vision để cắt ngay theo vùng chuẩn, không bao giờ gây timeout
+  if (remainingGenerationMs() < 28_000) {
+    return [];
+  }
 
-  const dataUrl = asset.dataUrl;
+  let dataUrl = asset.dataUrl;
+  if ((!dataUrl || !dataUrl.startsWith("data:image/")) && context.highResBuffer) {
+    try {
+      const compactBuf = await sharp(context.highResBuffer, { limitInputPixels: 60_000_000 })
+        .resize({ width: 1024, withoutEnlargement: true })
+        .flatten({ background: "#ffffff" })
+        .jpeg({ quality: 80 })
+        .toBuffer();
+      dataUrl = bufferToDataUrl(compactBuf, "image/jpeg");
+    } catch {
+      // Ignore conversion error
+    }
+  }
   if (!dataUrl || !dataUrl.startsWith("data:image/")) {
     return [];
   }
 
-  const cacheKey = asset.id || dataUrl.slice(0, 80) + dataUrl.length;
+  const cacheKey = asset.taphuanBookKey && asset.taphuanPage
+    ? `${asset.taphuanBookKey}:${asset.taphuanPage}:${context.subject || ""}:${context.grade || 1}`
+    : createHash("sha256")
+        .update(dataUrl)
+        .update("|")
+        .update(context.subject || "")
+        .update("|")
+        .update(String(context.grade || 1))
+        .digest("hex");
   if (visualDetectionMemoryCache.has(cacheKey)) {
     const cached = visualDetectionMemoryCache.get(cacheKey)!;
+    visualDetectionMemoryCache.delete(cacheKey);
+    visualDetectionMemoryCache.set(cacheKey, cached);
     asset.detectedVisuals = cached;
     return cached;
   }
 
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
   try {
     const gateway = getCachedAiGatewaySettings();
     const useGateway = gateway.enabled && Boolean(gateway.baseUrl) && gateway.routingMode !== "openai_only";
-    const apiKey = gateway.apiKey || process.env.NINEROUTER_API_KEY || process.env.OPENAI_API_KEY || "";
+    const gatewayKey = gateway.apiKey || process.env.NINEROUTER_API_KEY || "";
+    const openAiKey = gateway.openaiApiKey || process.env.OPENAI_API_KEY || "";
+    const apiKey = useGateway ? gatewayKey : openAiKey;
 
-    if (!apiKey && !useGateway) {
+    if (!apiKey) {
       return [];
     }
 
@@ -248,8 +627,8 @@ export async function detectVisualElementsWithAi(
       ? (gateway.freeOcrModel || "gemini-3.1-flash-image")
       : (process.env.OPENAI_OCR_MODEL || "gpt-5.6-luna");
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
+    const supportsCustomTemperature = !/^gpt-[56]|^o[134]/i.test(model);
+    const subjectHint = context.subject ? `\nMôn học: ${context.subject} (Lớp ${context.grade || 1}).` : "";
 
     const res = await fetch(endpoint, {
       method: "POST",
@@ -263,20 +642,25 @@ export async function detectVisualElementsWithAi(
           {
             role: "user",
             content: [
-              { type: "text", text: VISION_LAYOUT_PROMPT },
+              { type: "text", text: `${VISION_LAYOUT_PROMPT}${subjectHint}` },
               { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
             ],
           },
         ],
-        temperature: 0.1,
+        ...(useGateway ? { reasoning_effort: "low" } : {}),
+        ...(supportsCustomTemperature ? { temperature: 0.1 } : {}),
         max_tokens: 1200,
       }),
       signal: controller.signal,
     });
 
-    clearTimeout(timeout);
-
     if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      console.warn("[sgk-crop] Vision bounding-box detection returned non-OK", {
+        status: res.status,
+        model,
+        asset: asset.name,
+      });
       return [];
     }
 
@@ -293,7 +677,7 @@ export async function detectVisualElementsWithAi(
       const results: DetectedVisualBox[] = [];
       for (const item of parsed.visuals) {
         if (Array.isArray(item.box) && item.box.length === 4) {
-          const [ymin, xmin, ymax, xmax] = item.box.map((v: any) =>
+          const [ymin, xmin, ymax, xmax] = item.box.map((v: unknown) =>
             Math.max(0, Math.min(1000, Number(v) || 0)),
           );
           if (ymax > ymin && xmax > xmin) {
@@ -306,13 +690,15 @@ export async function detectVisualElementsWithAi(
         }
       }
       if (results.length > 0) {
-        visualDetectionMemoryCache.set(cacheKey, results);
+        setVisualDetectionCache(cacheKey, results);
         asset.detectedVisuals = results;
         return results;
       }
     }
-  } catch (err) {
+  } catch {
     // Non-blocking: fallback gracefully
+  } finally {
+    clearTimeout(timeout);
   }
 
   return [];
@@ -360,9 +746,6 @@ export async function ensureAssetDataUrl(asset: UploadedAsset, defaultGrade?: nu
   return asset;
 }
 
-/**
- * Tìm chỉ số bước hành động của GV trong teacherActions tương ứng với từ khóa
- */
 function findTargetStepIndex(actions: string[] | undefined, patterns: RegExp[]): number {
   if (!actions || !actions.length) return 0;
   for (const pattern of patterns) {
@@ -372,9 +755,69 @@ function findTargetStepIndex(actions: string[] | undefined, patterns: RegExp[]):
   return 0;
 }
 
+function fallbackVisualConfigForSubject(subjectLower: string, grade: number): { box: NormalizedBoundingBox; caption: string } {
+  if (/toán/.test(subjectLower)) {
+    return { box: STANDARD_MATH_REGIONS.warmup_problem, caption: "Hình minh họa bài học SGK Toán" };
+  }
+  if (/tự nhiên|xã hội|khoa học|tnxh/.test(subjectLower)) {
+    return { box: STANDARD_NATURAL_SOCIAL_REGIONS.observation_figures, caption: "Hình ảnh quan sát trực quan SGK" };
+  }
+  if (/lịch sử|địa lí|địa lý/.test(subjectLower)) {
+    return { box: STANDARD_HISTORY_GEO_REGIONS.map_diagram, caption: "Lược đồ / Tư liệu minh họa SGK" };
+  }
+  if (/âm nhạc/.test(subjectLower)) {
+    return { box: STANDARD_MUSIC_REGIONS.song_illustration, caption: "Hình minh họa & giai điệu SGK Âm nhạc" };
+  }
+  if (/mĩ thuật|mỹ thuật/.test(subjectLower)) {
+    return { box: STANDARD_ART_REGIONS.artwork_observation, caption: "Hình ảnh quan sát mẫu SGK Mĩ thuật" };
+  }
+  if (/thể chất|thể dục|gdtc/.test(subjectLower)) {
+    return { box: STANDARD_PE_REGIONS.movement_illustration, caption: "Hình minh họa động tác SGK GDTC" };
+  }
+  if (/tiếng anh|english/.test(subjectLower)) {
+    return { box: STANDARD_ENGLISH_REGIONS.dialogue_scene, caption: "Tranh tình huống giao tiếp SGK Tiếng Anh" };
+  }
+  if (/tin học/.test(subjectLower)) {
+    return { box: STANDARD_INFORMATICS_REGIONS.interface_diagram, caption: "Hình minh họa giao diện / thao tác SGK Tin học" };
+  }
+  if (/công nghệ/.test(subjectLower)) {
+    return { box: STANDARD_TECHNOLOGY_REGIONS.product_model, caption: "Hình minh họa sản phẩm / quy trình SGK Công nghệ" };
+  }
+  if (/đạo đức|trải nghiệm|hđtn/.test(subjectLower)) {
+    return { box: STANDARD_ETHICS_REGIONS.scenario_illustration, caption: "Tranh tình huống minh họa SGK" };
+  }
+  if (/tiếng việt/.test(subjectLower) && grade === 1) {
+    return { box: STANDARD_GRADE1_REGIONS.warmup_recognition, caption: "Tranh minh họa SGK Tiếng Việt 1" };
+  }
+  if (/tiếng việt/.test(subjectLower)) {
+    return { box: STANDARD_GRADE2_5_REGIONS.reading_header_illustration, caption: "Tranh minh họa bài học SGK Tiếng Việt" };
+  }
+  return { box: STANDARD_DEFAULT_REGIONS.primary_illustration, caption: "Hình ảnh minh họa SGK" };
+}
+
+function chooseGuaranteedActivityIndex(
+  activities: LessonActivity[],
+  excludedIndices: Set<number>,
+): number {
+  const priorities = [
+    /khám phá|hình thành kiến thức|kiến thức mới/i,
+    /khởi động|mở đầu|nhận biết/i,
+    /luyện tập|thực hành/i,
+  ];
+  for (const pattern of priorities) {
+    const idx = activities.findIndex(
+      (a, i) => !excludedIndices.has(i) && pattern.test(`${a.phase || ""} ${a.title || ""}`),
+    );
+    if (idx !== -1) return idx;
+  }
+  return activities.findIndex((_, i) => !excludedIndices.has(i));
+}
+
 /**
- * Gắn ảnh SGK chuẩn xác vào đúng hoạt động và đúng bước của GV.
- * Kết hợp Phương án B (AI Vision Bounding Box) và Phương án A (Chuẩn hóa sư phạm không cắt chữ).
+ * Gắn ảnh SGK High-DPI chuẩn xác vào đúng hoạt động và đúng bước của GV cho TẤT CẢ 13 môn học.
+ * - Ưu tiên cắt từ ảnh PNG gốc độ phân giải cao (taphuan.nxbgd.vn) + AI Vision Bounding Box.
+ * - Kết hợp kiểm soát ngân sách dung lượng để không vượt giới hạn 1 MB của Firestore.
+ * - Bảo đảm mọi tiết/bài có ảnh SGK đều có ít nhất 1 hình minh họa sắc nét khi không phải hoạt động thuần chữ.
  */
 export async function attachSgkCropsToActivities(
   activities: LessonActivity[],
@@ -382,56 +825,112 @@ export async function attachSgkCropsToActivities(
   options: AttachSgkCropOptions = {},
 ): Promise<LessonActivity[]> {
   try {
-    const resolvedAssets = await Promise.all(
-      (assets || []).map((a) => ensureAssetDataUrl(a, options.grade)),
-    );
-    const imageAssets = resolvedAssets.filter(
-      (a) => a.type === "image" && a.dataUrl && a.dataUrl.startsWith("data:image/"),
+    const imageAssets = (assets || []).filter(
+      (a) =>
+        a.type === "image"
+        && (
+          (a.dataUrl && a.dataUrl.startsWith("data:image/"))
+          || (a.taphuanBookKey && typeof a.taphuanPage === "number" && a.taphuanPage > 0)
+        ),
     );
 
-    if (imageAssets.length === 0) {
+    if (imageAssets.length === 0 || activities.length === 0) {
       return activities;
     }
 
     const grade = Number(options.grade || 1);
     const subject = (options.subject || "Tiếng Việt").toLowerCase();
 
-    // Chạy AI Vision phát hiện Bounding Box cho các ảnh SGK
-    await Promise.all(
-      imageAssets.map((asset) => detectVisualElementsWithAi(asset, { subject, grade })),
-    );
+    const periodNum = Math.max(1, options.periodNumber ?? 1);
+    const totalPeriods = Math.max(periodNum, options.totalPeriods ?? periodNum);
+    const startIdx = Math.floor(((periodNum - 1) * imageAssets.length) / totalPeriods);
+    const endIdx = Math.max(startIdx + 1, Math.ceil((periodNum * imageAssets.length) / totalPeriods));
+    const periodAssets = imageAssets.slice(startIdx, Math.min(imageAssets.length, endIdx));
+    const page1Asset = periodAssets[0] || imageAssets[0]!;
+    const page2Asset = periodAssets[periodAssets.length - 1] || imageAssets[Math.min(startIdx + 1, imageAssets.length - 1)] || page1Asset;
 
-    const periodNum = options.periodNumber ?? 1;
-    const pIndex = Math.min(Math.max(0, periodNum - 1), imageAssets.length - 1);
-    const page1Asset = imageAssets.length > 2 ? imageAssets[pIndex] : imageAssets[0];
-    const page2Asset = imageAssets.length > 2
-      ? (imageAssets[Math.min(pIndex + 1, imageAssets.length - 1)] || imageAssets[pIndex])
-      : (imageAssets.length > 1 ? imageAssets[1] : imageAssets[0]);
+    // Chạy AI Vision với concurrency giới hạn (2 trang/lượt) và không giữ toàn bộ buffer ảnh trong Map riêng
+    const assetsToAnalyze = Array.from(new Set([...periodAssets, page1Asset, page2Asset]));
+    await mapLimited(assetsToAnalyze, 2, async (asset) => {
+      const highResBuf = await resolveHighResAssetBuffer(asset, grade);
+      await detectVisualElementsWithAi(asset, { subject, grade, highResBuffer: highResBuf });
+    });
 
     const isMath = /toán/i.test(subject);
     const isScience = /tự nhiên|xã hội|khoa học|tnxh/i.test(subject);
     const isHistoryGeo = /lịch sử|địa lí|địa lý/i.test(subject);
-    const isEthics = /đạo đức|trải nghiệm|tin học|công nghệ/i.test(subject);
+    const isEthics = /đạo đức|trải nghiệm|hđtn/i.test(subject);
+    const isMusic = /âm nhạc/i.test(subject);
+    const isArt = /mĩ thuật|mỹ thuật/i.test(subject);
+    const isPE = /thể chất|thể dục|gdtc/i.test(subject);
+    const isEnglish = /tiếng anh|english/i.test(subject);
+    const isInformatics = /tin học/i.test(subject);
+    const isTechnology = /công nghệ/i.test(subject);
+    const isVietnamese = /tiếng việt/i.test(subject) || (!isMath && !isScience && !isHistoryGeo && !isEthics && !isMusic && !isArt && !isPE && !isEnglish && !isInformatics && !isTechnology);
 
-    const updatedActivities: LessonActivity[] = [];
+    const usedVisualKeys = options.usedVisualKeys ?? new Set<string>();
+    const reservedKeys = new Set<string>(usedVisualKeys);
+    const visualSignature = (asset: UploadedAsset, box: NormalizedBoundingBox) => {
+      const n = normalizeBox(box);
+      return `${asset.taphuanBookKey || asset.id || asset.name}:${asset.taphuanPage || 0}:${Math.round(n.ymin * 1000)}:${Math.round(n.xmin * 1000)}:${Math.round(n.ymax * 1000)}:${Math.round(n.xmax * 1000)}`;
+    };
 
-    for (let i = 0; i < activities.length; i++) {
-      const act = { ...activities[i] };
+    const searchOrder = Array.from(new Set([...periodAssets, page1Asset, page2Asset, ...imageAssets]));
+
+    const findDetectedVisual = (targetAsset: UploadedAsset, type: string, filter?: RegExp) => {
+      const ordered = Array.from(new Set([targetAsset, ...searchOrder]));
+      for (const asset of ordered) {
+        const list = asset.detectedVisuals || [];
+        const found = list.find((v) => {
+          if (v.type !== type) return false;
+          if (filter && !filter.test(v.label)) return false;
+          return !reservedKeys.has(visualSignature(asset, v.box));
+        });
+        if (found) return { asset, visual: found };
+      }
+      return null;
+    };
+
+    const findAnyDetectedVisual = (preferred: UploadedAsset) => {
+      const ordered = Array.from(new Set([preferred, ...searchOrder]));
+      for (const asset of ordered) {
+        const list = asset.detectedVisuals || [];
+        const found = list.find((v) => !reservedKeys.has(visualSignature(asset, v.box)));
+        if (found) return { asset, visual: found };
+      }
+      return null;
+    };
+
+    // Pass 1: Thu thập kế hoạch cắt cho từng hoạt động để phân bổ ngân sách dung lượng công bằng
+    type PlannedCrop = {
+      activityIndex: number;
+      targetAsset: UploadedAsset;
+      targetBox: NormalizedBoundingBox;
+      caption: string;
+      stepIndex: number;
+      sig: string;
+    };
+
+    const plannedCrops: PlannedCrop[] = [];
+    const excludedIndices = new Set<number>();
+    const updatedActivities: LessonActivity[] = activities.map((act) => ({ ...act }));
+
+    for (let i = 0; i < updatedActivities.length; i++) {
+      const act = updatedActivities[i]!;
       const textDesc = `${act.phase || ""} ${act.title || ""} ${act.objective || ""} ${(act.teacherActions || []).join(" ")}`.toLowerCase();
 
-      // ─── QUY TẮC A: LOẠI TRỪ CẮT VĂN BẢN ĐỌC & BÀI TẬP THUẦN CHỮ THÀNH ẢNH ───
+      // Loại trừ cắt văn bản đọc & bài tập thuần chữ thành ảnh (đúng chuẩn sư phạm)
       const isPureTextReading = (
         /luyện đọc|đọc câu|đọc đoạn|đọc thầm|đọc thành tiếng|tìm hiểu bài|trả lời câu hỏi|luyện từ và câu|chính tả|nghe viết|tập chép|dãy từ|từ ngữ ứng dụng/i.test(textDesc)
         && !/mẫu chữ|chữ mẫu|viết bảng|chữ hoa|ô li|tranh|quan sát tranh|khởi động/i.test(textDesc)
       );
       const isPureTextExercise = (
         /bài tập 1|bài tập 2|bài tập 3|làm bài tập|phiếu học tập|thực hành bài/i.test(textDesc)
-        && !/mô hình|que tính|khối lập phương|tia số|hình vẽ|tranh|sơ đồ/i.test(textDesc)
+        && !/mô hình|que tính|khối lập phương|tia số|hình vẽ|tranh|sơ đồ|bảng số|đồng hồ|hình khối/i.test(textDesc)
       );
 
       if (isPureTextReading || isPureTextExercise) {
-        // Đúng chuẩn sư phạm: Text văn bản đọc và câu hỏi bài tập phải ở dạng gõ text, không chèn ảnh chụp cắt sách!
-        updatedActivities.push(act);
+        excludedIndices.add(i);
         continue;
       }
 
@@ -440,21 +939,9 @@ export async function attachSgkCropsToActivities(
       let caption = "";
       let stepIndex = 0;
 
-      // Hàm tìm visual phù hợp trong AI detected visuals của các trang
-      const findDetectedVisual = (type: string, filter?: RegExp) => {
-        for (const asset of [targetAsset, page1Asset, page2Asset]) {
-          const list = asset.detectedVisuals || [];
-          const found = list.find((v) => v.type === type && (!filter || filter.test(v.label)));
-          if (found) return { asset, visual: found };
-        }
-        return null;
-      };
-
-      // ─── 1. MÔN TOÁN ───
       if (isMath) {
         if (/khởi động|bài toán mở đầu|tình huống/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("illustration", /tình huống|mở đầu|khởi động/i) || findDetectedVisual("illustration");
+          const aiDetected = findDetectedVisual(page1Asset, "illustration", /tình huống|mở đầu|khởi động/i) || findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -463,14 +950,9 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_MATH_REGIONS.warmup_problem;
             caption = "Tranh tình huống bài toán mở đầu SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /chiếu tranh|quan sát tranh|chiếu.*tivi|chiếu.*bảng|mở tranh/i,
-            /bài toán|tình huống/i,
-            /khởi động/i,
-          ]);
-        } else if (/khám phá|kiến thức mới|mô hình|que tính|khối lập phương|tia số|bảng số/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("math_model") || findDetectedVisual("illustration", /mô hình|que tính|khối/i);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu tranh|quan sát tranh|chiếu.*tivi|chiếu.*bảng|mở tranh/i, /bài toán|tình huống/i, /khởi động/i]);
+        } else if (/khám phá|kiến thức mới|mô hình|que tính|khối lập phương|tia số|bảng số|hình vẽ|đồng hồ/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "math_model") || findDetectedVisual(page1Asset, "illustration", /mô hình|que tính|khối|hình/i);
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -479,17 +961,11 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_MATH_REGIONS.concept_visual;
             caption = "Mô hình trực quan kiến thức mới SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /chiếu mô hình|quan sát mô hình|que tính|khối lập phương|tia số|bảng số/i,
-            /khám phá/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu mô hình|quan sát mô hình|que tính|khối lập phương|tia số|bảng số/i, /khám phá/i]);
         }
-      }
-      // ─── 2. MÔN TỰ NHIÊN VÀ XÃ HỘI & KHOA HỌC ───
-      else if (isScience) {
+      } else if (isScience) {
         if (/khởi động|tình huống mở đầu/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("illustration", /khởi động|tình huống/i) || findDetectedVisual("illustration");
+          const aiDetected = findDetectedVisual(page1Asset, "illustration", /khởi động|tình huống/i) || findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -498,14 +974,9 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_NATURAL_SOCIAL_REGIONS.warmup_situation;
             caption = "Tranh tình huống khởi động SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /chiếu tranh|quan sát tranh|chiếu.*tivi|mở tranh/i,
-            /tình huống/i,
-            /khởi động/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu tranh|quan sát tranh|chiếu.*tivi|mở tranh/i, /tình huống/i, /khởi động/i]);
         } else if (/khám phá|quan sát hình|hình 1|hình 2|sơ đồ/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("diagram") || findDetectedVisual("illustration");
+          const aiDetected = findDetectedVisual(page1Asset, "diagram") || findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -514,14 +985,9 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_NATURAL_SOCIAL_REGIONS.observation_figures;
             caption = "Hình ảnh quan sát / sơ đồ SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /sơ đồ|hình 1|hình 2|hình 3|quan sát hình|chiếu hình/i,
-            /quan sát/i,
-            /khám phá/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/sơ đồ|hình 1|hình 2|hình 3|quan sát hình|chiếu hình/i, /quan sát/i, /khám phá/i]);
         } else if (/thực hành|thí nghiệm|phiếu điều tra|xử lí/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("diagram", /thí nghiệm|thực hành/i);
+          const aiDetected = findDetectedVisual(page1Asset, "diagram", /thí nghiệm|thực hành/i);
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -530,17 +996,11 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_NATURAL_SOCIAL_REGIONS.experiment_practice;
             caption = "Sơ đồ thực hành / thí nghiệm SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /thí nghiệm|phiếu|xử lí/i,
-            /thực hành/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/thí nghiệm|phiếu|xử lí/i, /thực hành/i]);
         }
-      }
-      // ─── 3. MÔN LỊCH SỬ VÀ ĐỊA LÍ ───
-      else if (isHistoryGeo) {
+      } else if (isHistoryGeo) {
         if (/lược đồ|bản đồ|sơ đồ/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("diagram", /lược đồ|bản đồ/i) || findDetectedVisual("diagram");
+          const aiDetected = findDetectedVisual(page1Asset, "diagram", /lược đồ|bản đồ/i) || findDetectedVisual(page1Asset, "diagram");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -551,8 +1011,7 @@ export async function attachSgkCropsToActivities(
           }
           stepIndex = findTargetStepIndex(act.teacherActions, [/lược đồ|bản đồ|sơ đồ|quan sát/i]);
         } else if (/tư liệu|hiện vật|di tích|khám phá/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("illustration", /hiện vật|di tích|tư liệu/i);
+          const aiDetected = findDetectedVisual(page1Asset, "illustration", /hiện vật|di tích|tư liệu/i) || findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -563,12 +1022,9 @@ export async function attachSgkCropsToActivities(
           }
           stepIndex = findTargetStepIndex(act.teacherActions, [/tư liệu|hiện vật|di tích|quan sát/i]);
         }
-      }
-      // ─── 4. MÔN ĐẠO ĐỨC, HĐTN, TIN HỌC, CÔNG NGHỆ ───
-      else if (isEthics) {
-        if (/khởi động|tình huống|tiểu phẩm|quan sát tranh/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("illustration");
+      } else if (isEthics) {
+        if (/khởi động|khám phá|tình huống|tiểu phẩm|quan sát tranh|trải nghiệm/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -577,14 +1033,105 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_ETHICS_REGIONS.scenario_illustration;
             caption = "Tranh tình huống SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [/tình huống|quan sát tranh|khởi động/i]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/tình huống|quan sát tranh|trải nghiệm|khởi động/i]);
         }
-      }
-      // ─── 5. MÔN TIẾNG VIỆT LỚP 1 ───
-      else if (grade === 1) {
+      } else if (isMusic) {
+        if (/khởi động|khám phá|hát|nghe nhạc|bài hát|đọc nhạc|kí hiệu bàn tay|thường thức âm nhạc|nhạc cụ|nhạc sĩ|đàn|vi-ô-lông|tiết tấu|giai điệu|biểu diễn/i.test(textDesc)) {
+          const prefersDiagram = /đọc nhạc|kí hiệu bàn tay|bài hát|tiết tấu|giai điệu|khuông nhạc/i.test(textDesc);
+          const aiDetected = prefersDiagram
+            ? (findDetectedVisual(page1Asset, "diagram") || findDetectedVisual(page1Asset, "illustration"))
+            : (findDetectedVisual(page1Asset, "illustration") || findDetectedVisual(page1Asset, "diagram"));
+          if (aiDetected) {
+            targetBox = aiDetected.visual.box;
+            targetAsset = aiDetected.asset;
+            caption = `Hình minh họa Âm nhạc: ${aiDetected.visual.label}`;
+          } else {
+            targetAsset = /luyện tập|vận dụng|tiết tấu|nhạc cụ|biểu diễn/i.test(textDesc) ? page2Asset : page1Asset;
+            targetBox = /luyện tập|vận dụng|tiết tấu|nhạc cụ/i.test(textDesc)
+              ? STANDARD_MUSIC_REGIONS.rhythm_activity
+              : STANDARD_MUSIC_REGIONS.song_illustration;
+            caption = /đọc nhạc|kí hiệu/i.test(textDesc)
+              ? "Bài đọc nhạc & kí hiệu bàn tay SGK Âm nhạc"
+              : /nhạc cụ|đàn|thường thức/i.test(textDesc)
+                ? "Hình ảnh nhạc cụ / Thường thức âm nhạc SGK"
+                : "Hình minh họa & giai điệu SGK Âm nhạc";
+          }
+          stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu|quan sát|bài hát|đọc nhạc|nhạc cụ|đàn|tiết tấu|tranh|hình/i]);
+        }
+      } else if (isArt) {
+        if (/khởi động|khám phá|quan sát|mẫu|bố cục|màu sắc|tác phẩm|thực hành/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "illustration");
+          if (aiDetected) {
+            targetBox = aiDetected.visual.box;
+            targetAsset = aiDetected.asset;
+            caption = `Hình minh họa Mĩ thuật: ${aiDetected.visual.label}`;
+          } else {
+            targetBox = /thực hành|tạo sản phẩm/i.test(textDesc)
+              ? STANDARD_ART_REGIONS.practice_model
+              : STANDARD_ART_REGIONS.artwork_observation;
+            caption = "Hình ảnh quan sát mẫu SGK Mĩ thuật";
+          }
+          stepIndex = findTargetStepIndex(act.teacherActions, [/quan sát|tranh|tác phẩm|mẫu|chiếu/i]);
+        }
+      } else if (isPE) {
+        if (/khám phá|động tác|kỹ thuật|tư thế|làm mẫu|trò chơi|đội hình/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "illustration") || findDetectedVisual(page1Asset, "diagram");
+          if (aiDetected) {
+            targetBox = aiDetected.visual.box;
+            targetAsset = aiDetected.asset;
+            caption = `Minh họa động tác: ${aiDetected.visual.label}`;
+          } else {
+            targetBox = /trò chơi|đội hình/i.test(textDesc)
+              ? STANDARD_PE_REGIONS.game_formation
+              : STANDARD_PE_REGIONS.movement_illustration;
+            caption = "Hình minh họa động tác SGK GDTC";
+          }
+          stepIndex = findTargetStepIndex(act.teacherActions, [/làm mẫu|động tác|tư thế|tranh|đội hình/i]);
+        }
+      } else if (isEnglish) {
+        if (/warm|khởi động|explore|khám phá|look|listen|point|say|picture|tranh/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "illustration");
+          if (aiDetected) {
+            targetBox = aiDetected.visual.box;
+            targetAsset = aiDetected.asset;
+            caption = `Tranh tình huống Tiếng Anh: ${aiDetected.visual.label}`;
+          } else {
+            targetBox = STANDARD_ENGLISH_REGIONS.dialogue_scene;
+            caption = "Tranh tình huống giao tiếp SGK Tiếng Anh";
+          }
+          stepIndex = findTargetStepIndex(act.teacherActions, [/picture|tranh|look|listen|chiếu|quan sát/i]);
+        }
+      } else if (isInformatics) {
+        if (/khởi động|khám phá|giao diện|màn hình|thiết bị|biểu tượng|thao tác|sơ đồ/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "diagram") || findDetectedVisual(page1Asset, "illustration");
+          if (aiDetected) {
+            targetBox = aiDetected.visual.box;
+            targetAsset = aiDetected.asset;
+            caption = `Minh họa Tin học: ${aiDetected.visual.label}`;
+          } else {
+            targetBox = STANDARD_INFORMATICS_REGIONS.interface_diagram;
+            caption = "Hình minh họa giao diện / thao tác SGK Tin học";
+          }
+          stepIndex = findTargetStepIndex(act.teacherActions, [/màn hình|giao diện|biểu tượng|thiết bị|quan sát|chiếu/i]);
+        }
+      } else if (isTechnology) {
+        if (/khởi động|khám phá|vật liệu|dụng cụ|quy trình|lắp ghép|sản phẩm|mô hình/i.test(textDesc)) {
+          const aiDetected = findDetectedVisual(page1Asset, "diagram") || findDetectedVisual(page1Asset, "illustration");
+          if (aiDetected) {
+            targetBox = aiDetected.visual.box;
+            targetAsset = aiDetected.asset;
+            caption = `Minh họa Công nghệ: ${aiDetected.visual.label}`;
+          } else {
+            targetBox = /quy trình|lắp ghép|thực hành/i.test(textDesc)
+              ? STANDARD_TECHNOLOGY_REGIONS.assembly_steps
+              : STANDARD_TECHNOLOGY_REGIONS.product_model;
+            caption = "Hình minh họa sản phẩm / quy trình SGK Công nghệ";
+          }
+          stepIndex = findTargetStepIndex(act.teacherActions, [/quy trình|lắp ghép|vật liệu|sản phẩm|quan sát|chiếu/i]);
+        }
+      } else if (isVietnamese && grade === 1) {
         if (/khởi động|nhận diện|nhận biết|tranh khởi động/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("illustration", /nhận biết|khởi động/i) || findDetectedVisual("illustration");
+          const aiDetected = findDetectedVisual(page1Asset, "illustration", /nhận biết|khởi động/i) || findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -593,20 +1140,13 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_GRADE1_REGIONS.warmup_recognition;
             caption = "Tranh nhận biết SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /chiếu tranh|quan sát tranh|nhận biết|bức tranh|khởi động/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu tranh|quan sát tranh|nhận biết|bức tranh|khởi động/i]);
         } else if (/cấu tạo vần|ghép âm|ghép tiếng|đánh vần|mô hình vần|khám phá vần/i.test(textDesc)) {
-          targetAsset = page1Asset;
           targetBox = STANDARD_GRADE1_REGIONS.phonics_model;
           caption = "Mô hình vần và ghép tiếng SGK";
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /mô hình vần|khung vần|ghép âm|phân tích vần/i,
-            /đánh vần|đọc trơn/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/mô hình vần|khung vần|ghép âm|phân tích vần/i, /đánh vần|đọc trơn/i]);
         } else if (/tập viết|viết bảng|viết vở|mẫu chữ|hướng dẫn viết|luyện viết|viết vần|viết từ/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("handwriting_sample") || findDetectedVisual("illustration", /viết|ô li|chữ/i);
+          const aiDetected = findDetectedVisual(page1Asset, "handwriting_sample") || findDetectedVisual(page1Asset, "illustration", /viết|ô li|chữ/i);
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -615,14 +1155,10 @@ export async function attachSgkCropsToActivities(
             targetBox = STANDARD_GRADE1_REGIONS.handwriting_sample;
             caption = "Mẫu chữ viết chuẩn ô li SGK";
           }
-          stepIndex = findTargetStepIndex(act.teacherActions, [
-            /chiếu câu ứng dụng|chiếu chữ mẫu|chiếu lên tivi|câu ứng dụng/i,
-            /viết mẫu|hướng dẫn viết|mẫu chữ/i,
-            /viết bảng|bảng con/i,
-          ]);
+          stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu câu ứng dụng|chiếu chữ mẫu|chiếu lên tivi|câu ứng dụng/i, /viết mẫu|hướng dẫn viết|mẫu chữ/i, /viết bảng|bảng con/i]);
         } else if (/nói và nghe|luyện nói|kể chuyện/i.test(textDesc)) {
           targetAsset = page2Asset;
-          const aiDetected = findDetectedVisual("illustration", /nói|kể chuyện/i);
+          const aiDetected = findDetectedVisual(page2Asset, "illustration", /nói|kể chuyện/i);
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -633,12 +1169,10 @@ export async function attachSgkCropsToActivities(
           }
           stepIndex = findTargetStepIndex(act.teacherActions, [/nói và nghe|luyện nói|kể chuyện|bức tranh/i]);
         }
-      }
-      // ─── 6. MÔN TIẾNG VIỆT LỚP 2–5 ───
-      else {
+      } else {
+        // Tiếng Việt lớp 2–5 và các môn khác
         if (/khởi động|tranh minh họa|nhận biết/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("illustration");
+          const aiDetected = findDetectedVisual(page1Asset, "illustration");
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -649,8 +1183,7 @@ export async function attachSgkCropsToActivities(
           }
           stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu tranh|quan sát tranh|minh họa|khởi động/i]);
         } else if (/tập viết|viết chữ hoa|chữ hoa|mẫu chữ/i.test(textDesc)) {
-          targetAsset = page1Asset;
-          const aiDetected = findDetectedVisual("handwriting_sample") || findDetectedVisual("illustration", /chữ hoa|viết/i);
+          const aiDetected = findDetectedVisual(page1Asset, "handwriting_sample") || findDetectedVisual(page1Asset, "illustration", /chữ hoa|viết/i);
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -662,7 +1195,7 @@ export async function attachSgkCropsToActivities(
           stepIndex = findTargetStepIndex(act.teacherActions, [/chiếu chữ mẫu|chữ hoa|mẫu chữ|viết mẫu|hướng dẫn viết/i]);
         } else if (/nói và nghe|luyện nói|kể chuyện|trao đổi|trình bày/i.test(textDesc)) {
           targetAsset = page2Asset;
-          const aiDetected = findDetectedVisual("illustration", /nói|kể chuyện|trao đổi/i);
+          const aiDetected = findDetectedVisual(page2Asset, "illustration", /nói|kể chuyện|trao đổi/i);
           if (aiDetected) {
             targetBox = aiDetected.visual.box;
             targetAsset = aiDetected.asset;
@@ -675,28 +1208,87 @@ export async function attachSgkCropsToActivities(
         }
       }
 
-      if (targetBox && targetAsset?.dataUrl) {
-        const crop = await cropImageWithPadding(targetAsset.dataUrl, targetBox, {
-          paddingPercent: options.paddingPercent ?? 0.06,
-          maxWidth: 320,
+      if (targetBox && targetAsset) {
+        const sig = visualSignature(targetAsset, targetBox);
+        // Tránh gắn lặp cùng 1 vùng cắt giữa các hoạt động/tiết
+        if (reservedKeys.has(sig)) {
+          continue;
+        }
+        // Giữ tối đa 2 ảnh minh họa sắc nét mỗi tiết để vừa phong phú vừa giữ độ nét cao dưới ngưỡng 1MB Firestore
+        if (plannedCrops.length >= 2) {
+          continue;
+        }
+        reservedKeys.add(sig);
+        plannedCrops.push({
+          activityIndex: i,
+          targetAsset,
+          targetBox,
+          caption,
+          stepIndex,
+          sig,
         });
+      }
+    }
 
-        if (crop) {
-          const visual: LessonActivityVisual = {
-            id: `vis_${act.id || i}_${Date.now()}`,
-            caption,
-            dataUrl: crop.dataUrl,
-            widthPx: crop.width,
-            heightPx: crop.height,
-            sourcePage: targetAsset.name || "SGK",
-            alt: caption,
-            targetStepIndex: stepIndex,
-          };
-          act.teacherVisuals = [visual];
+    // ─── GUARANTEED VISUAL FALLBACK: Nếu tiết/bài có ảnh SGK nhưng chưa khớp từ khóa nào, luôn gắn 1 hình minh họa sắc nét vào hoạt động phù hợp! ───
+    const hasExistingVisual = updatedActivities.some((a) => (a.teacherVisuals || []).some((v) => Boolean(v.dataUrl)));
+    if (plannedCrops.length === 0 && !hasExistingVisual) {
+      const targetIdx = chooseGuaranteedActivityIndex(updatedActivities, excludedIndices);
+      if (targetIdx >= 0) {
+        const targetAct = updatedActivities[targetIdx]!;
+        const aiAny = findAnyDetectedVisual(page1Asset);
+        const fb = fallbackVisualConfigForSubject(subject, grade);
+        const fbAsset = aiAny ? aiAny.asset : page1Asset;
+        const fbBox = aiAny ? aiAny.visual.box : fb.box;
+        const fbSig = visualSignature(fbAsset, fbBox);
+        if (!reservedKeys.has(fbSig)) {
+          reservedKeys.add(fbSig);
+          plannedCrops.push({
+            activityIndex: targetIdx,
+            targetAsset: fbAsset,
+            targetBox: fbBox,
+            caption: aiAny ? `Hình minh họa SGK: ${aiAny.visual.label}` : fb.caption,
+            stepIndex: findTargetStepIndex(targetAct.teacherActions, [/chiếu|quan sát|tranh|hình|mô hình|sơ đồ/i]),
+            sig: fbSig,
+          });
         }
       }
+    }
 
-      updatedActivities.push(act);
+    // Pass 2: Cắt ảnh High-DPI từ nguồn độ phân giải cao nhất (tải qua LRU cache), phân bổ công bằng ngân sách byte
+    const totalBudgetBytes = options.maxVisualBytes ?? MAX_LESSON_VISUALS_TOTAL_BYTES;
+    const perVisualBudget = plannedCrops.length > 0
+      ? Math.floor(totalBudgetBytes / plannedCrops.length)
+      : totalBudgetBytes;
+
+    for (const plan of plannedCrops) {
+      const fetched = await resolveHighResAssetBuffer(plan.targetAsset, grade);
+      const source: Buffer | string | undefined = fetched || plan.targetAsset.dataUrl;
+      if (!source) continue;
+
+      const crop = await cropWithinByteBudget(
+        source,
+        plan.targetBox,
+        options.paddingPercent ?? 0.06,
+        perVisualBudget,
+        options.maxWidth ?? CROP_CONFIG.targetMaxWidth,
+      );
+
+      if (crop) {
+        usedVisualKeys.add(plan.sig);
+        const act = updatedActivities[plan.activityIndex]!;
+        const visual: LessonActivityVisual = {
+          id: `vis_${act.id || plan.activityIndex}_${Date.now()}`,
+          caption: plan.caption,
+          dataUrl: crop.dataUrl,
+          widthPx: crop.width,
+          heightPx: crop.height,
+          sourcePage: plan.targetAsset.name || "SGK",
+          alt: plan.caption,
+          targetStepIndex: plan.stepIndex,
+        };
+        act.teacherVisuals = [visual];
+      }
     }
 
     return updatedActivities;
@@ -704,4 +1296,210 @@ export async function attachSgkCropsToActivities(
     console.warn("[sgk-crop] Gắn ảnh SGK bị lỗi nhẹ, an toàn giữ nguyên hoạt động:", err);
     return activities;
   }
+}
+
+/**
+ * Hàm hậu xử lý tổng dùng chung cho TẤT CẢ 13 môn Tiểu học — gọi DUY NHẤT ở cuối generateLesson
+ * (SAU MỌI VÒNG REPAIR & NORMALIZE) để không bao giờ bị ghi đè mất ảnh và bảo đảm an toàn dung lượng Firestore (< 1 MB).
+ */
+export async function attachSgkCropsToLesson(
+  lesson: LessonPlan,
+  input: LessonInput,
+  options: { lessonType?: string } = {},
+): Promise<LessonPlan> {
+  const assets = resolveSgkAssetsForInput(input);
+  if (!assets.length) return lesson;
+
+  const gradeNum = parseInt(String(input.grade || "").replace(/\D/g, ""), 10) || 1;
+  const baseLessonBytes = Buffer.byteLength(JSON.stringify(lesson), "utf8");
+  const periodCount = lesson.periodPlans?.length || 1;
+  // Khi có periodPlans, chỉ lưu teacherVisuals 1 lần duy nhất trong periodPlans (không nhân đôi sang lesson.activities!)
+  const safeTotalVisualBytes = Math.min(
+    MAX_LESSON_VISUALS_TOTAL_BYTES,
+    Math.max(0, FIRESTORE_SAFE_LESSON_BYTES - baseLessonBytes),
+  );
+  if (safeTotalVisualBytes <= 0) {
+    return ensureLessonFitsFirestoreLimit(lesson);
+  }
+  const perPeriodBudget = Math.floor(safeTotalVisualBytes / Math.max(1, periodCount));
+  const sharedUsedVisualKeys = new Set<string>();
+
+  if (lesson.periodPlans && lesson.periodPlans.length > 0) {
+    const updatedPeriods = [];
+    for (const period of lesson.periodPlans) {
+      const updatedActivities = await attachSgkCropsToActivities(period.activities || [], assets, {
+        subject: input.subject,
+        grade: gradeNum,
+        lessonType: (period as { lessonType?: string }).lessonType || options.lessonType,
+        periodNumber: period.periodNumber,
+        totalPeriods: periodCount,
+        usedVisualKeys: sharedUsedVisualKeys,
+        maxVisualBytes: perPeriodBudget,
+      });
+      updatedPeriods.push({
+        ...period,
+        activities: updatedActivities,
+      });
+    }
+    const assembled: LessonPlan = {
+      ...lesson,
+      periodPlans: updatedPeriods,
+      activities: updatedPeriods.flatMap((p) =>
+        p.activities.map(({ teacherVisuals: _omitDuplicate, ...rest }) => rest),
+      ),
+    };
+    const finalLesson = await ensureLessonFitsFirestoreLimit(assembled);
+    const totalVisuals = (finalLesson.periodPlans || []).reduce(
+      (sum, p) => sum + (p.activities || []).reduce((s, a) => s + (a.teacherVisuals?.length || 0), 0),
+      0,
+    );
+    console.info("[sgk-crop] Attached SGK visuals", {
+      subject: input.subject,
+      grade: gradeNum,
+      periods: periodCount,
+      sourceAssets: assets.length,
+      totalVisuals,
+      jsonBytes: Buffer.byteLength(JSON.stringify(finalLesson), "utf8"),
+    });
+    return finalLesson;
+  }
+
+  const updatedActivities = await attachSgkCropsToActivities(lesson.activities || [], assets, {
+    subject: input.subject,
+    grade: gradeNum,
+    lessonType: options.lessonType,
+    periodNumber: 1,
+    totalPeriods: 1,
+    usedVisualKeys: sharedUsedVisualKeys,
+    maxVisualBytes: safeTotalVisualBytes,
+  });
+
+  const finalLesson = await ensureLessonFitsFirestoreLimit({
+    ...lesson,
+    activities: updatedActivities,
+  });
+  const totalVisuals = (finalLesson.activities || []).reduce((s, a) => s + (a.teacherVisuals?.length || 0), 0);
+  console.info("[sgk-crop] Attached SGK visuals", {
+    subject: input.subject,
+    grade: gradeNum,
+    periods: 1,
+    sourceAssets: assets.length,
+    totalVisuals,
+    jsonBytes: Buffer.byteLength(JSON.stringify(finalLesson), "utf8"),
+  });
+  return finalLesson;
+}
+
+/**
+ * Lớp bảo vệ cuối trước khi ghi Firestore (giới hạn cứng 1.048.576 bytes):
+ * 1) Xóa bản sao trùng lặp teacherVisuals ở lesson.activities khi đã có periodPlans.
+ * 2) Nếu toàn bộ giáo án vẫn vượt ngưỡng an toàn (~780 KB JSON ≈ <950 KB protobuf),
+ *    tự động co nhẹ kích thước ảnh theo từng nấc để KHÔNG BAO GIỜ lỗi lưu Firestore.
+ */
+export async function ensureLessonFitsFirestoreLimit(
+  lesson: LessonPlan,
+  maxJsonBytes = 780_000,
+): Promise<LessonPlan> {
+  let candidate: LessonPlan = lesson;
+
+  if (candidate.periodPlans?.length && candidate.activities?.some((a) => a.teacherVisuals?.length)) {
+    candidate = {
+      ...candidate,
+      activities: candidate.activities.map(({ teacherVisuals: _dup, ...rest }) => rest),
+    };
+  }
+
+  if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxJsonBytes) {
+    return candidate;
+  }
+
+  const steps = [
+    { maxWidth: 960, quality: 84 },
+    { maxWidth: 720, quality: 78 },
+    { maxWidth: 540, quality: 72 },
+    { maxWidth: 380, quality: 66 },
+  ] as const;
+
+  const reencodeVisuals = async (activities: LessonActivity[], maxWidth: number, quality: number) => {
+    const out: LessonActivity[] = [];
+    for (const act of activities) {
+      if (!act.teacherVisuals?.length) {
+        out.push(act);
+        continue;
+      }
+      const nextVisuals: LessonActivityVisual[] = [];
+      for (const vis of act.teacherVisuals) {
+        const parsed = vis.dataUrl ? parseDataUrlToBuffer(vis.dataUrl) : null;
+        if (!parsed) {
+          nextVisuals.push(vis);
+          continue;
+        }
+        try {
+          const resized = await sharp(parsed.buffer, { limitInputPixels: 60_000_000 })
+            .resize({ width: maxWidth, withoutEnlargement: true, kernel: sharp.kernel.lanczos3 })
+            .flatten({ background: "#ffffff" })
+            .jpeg({ quality, chromaSubsampling: "4:4:4", mozjpeg: true })
+            .toBuffer();
+          const meta = await sharp(resized).metadata();
+          nextVisuals.push({
+            ...vis,
+            dataUrl: bufferToDataUrl(resized, "image/jpeg"),
+            widthPx: meta.width || vis.widthPx,
+            heightPx: meta.height || vis.heightPx,
+          });
+        } catch {
+          nextVisuals.push(vis);
+        }
+      }
+      out.push({ ...act, teacherVisuals: nextVisuals });
+    }
+    return out;
+  };
+
+  for (const step of steps) {
+    if (candidate.periodPlans?.length) {
+      const nextPeriods = [];
+      for (const p of candidate.periodPlans) {
+        nextPeriods.push({
+          ...p,
+          activities: await reencodeVisuals(p.activities || [], step.maxWidth, step.quality),
+        });
+      }
+      candidate = { ...candidate, periodPlans: nextPeriods };
+    } else if (candidate.activities?.length) {
+      candidate = {
+        ...candidate,
+        activities: await reencodeVisuals(candidate.activities, step.maxWidth, step.quality),
+      };
+    }
+
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxJsonBytes) {
+      return candidate;
+    }
+  }
+
+  // Fallback cuối cùng: bỏ toàn bộ teacherVisuals để bảo đảm không vượt giới hạn 1 MB của Firestore
+  const stripVisuals = (activities: LessonActivity[]) =>
+    activities.map(({ teacherVisuals: _omit, ...rest }) => rest);
+
+  candidate = {
+    ...candidate,
+    ...(candidate.periodPlans?.length
+      ? {
+          periodPlans: candidate.periodPlans.map((p) => ({
+            ...p,
+            activities: stripVisuals(p.activities || []),
+          })),
+        }
+      : {}),
+    ...(candidate.activities?.length
+      ? { activities: stripVisuals(candidate.activities) }
+      : {}),
+  };
+
+  if (Buffer.byteLength(JSON.stringify(candidate), "utf8") <= maxJsonBytes) {
+    return candidate;
+  }
+
+  throw new Error("LESSON_TOO_LARGE_FOR_FIRESTORE");
 }

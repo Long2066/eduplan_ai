@@ -1,40 +1,199 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
-interface GuideModalProps {
+export interface GuideModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-const guideImages = {
-  authLogin: "/huong-dan/guide-00-dang-nhap.png",
-  lessonInfo: "/huong-dan/guide-01-thong-tin-bai-hoc.png",
-  sgkSelectRange: "/huong-dan/guide-04-nhap-dai-trang-nap.png",
-  advancedFields: "/huong-dan/guide-07-nang-luc-so-va-ca-nhan-hoa.png",
-  previewExport: "/huong-dan/guide-09-xem-truoc-xuat-word.png",
+type GuideStepItem = {
+  num: string;
+  badge: string;
+  shortTitle: string;
+  title: string;
+  points: string[];
 };
 
-function StepBadge({ children }: { children: ReactNode }) {
-  return (
-    <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-sm font-black text-white shadow-md shadow-brand-600/25">
-      {children}
-    </span>
-  );
-}
+export const GUIDE_STEPS_V2: GuideStepItem[] = [
+  {
+    num: "01",
+    badge: "Bước 1 · Khởi đầu",
+    shortTitle: "Đăng nhập nhanh 1 chạm",
+    title: "Đăng nhập nhanh trong 1 chạm",
+    points: [
+      "Chọn Tiếp tục với Google để vào thẳng Studio không cần nhớ mật khẩu.",
+      "Hoặc đăng ký bằng Số điện thoại (ghi nhớ Mã khôi phục 6 số để tự đặt lại mật khẩu bất cứ lúc nào) hoặc Email.",
+    ],
+  },
+  {
+    num: "02",
+    badge: "Bước 2 · Nạp bài tự động",
+    shortTitle: "Chọn Lớp, Môn & Bài học",
+    title: "Chọn Lớp, Môn & Bài học từ danh mục 1.438 bài",
+    points: [
+      "Chọn Lớp (1–5) và Môn học: toàn bộ danh sách bài dạy trong SGK hiện ra ngay lập tức.",
+      "Bấm chọn bài cần soạn: hệ thống tự động nạp đủ trang SGK và Sách giáo viên (không cần gõ số trang thủ công).",
+    ],
+  },
+  {
+    num: "03",
+    badge: "Bước 3 · Tinh chỉnh 1 thẻ",
+    shortTitle: "Bật SGV & Năng lực số",
+    title: "Bật tùy chọn Sách giáo viên & Năng lực số TT 02/2025",
+    points: [
+      "Mọi tùy chọn nằm gọn trên 1 thẻ duy nhất: gạt công tắc Bám sát Sách giáo viên và Tích hợp Năng lực số (TT 02/2025).",
+      "Có thể ghi thêm yêu cầu riêng của lớp học rồi nhấn Tạo giáo án ngay.",
+    ],
+  },
+  {
+    num: "04",
+    badge: "Bước 4 · Kiểm định & Xuất Word",
+    shortTitle: "Đối chiếu SGK & Xuất Word",
+    title: "Đối chiếu SGK gốc song song & Tải file Word (.docx)",
+    points: [
+      "Bật chế độ Đối chiếu SGK gốc trên thanh công cụ để xem trang SGK đối ứng song song với tờ giáo án A4.",
+      "Nhấn Xuất file Word (.docx) để tải bản giáo án chuẩn lề A4, đầy đủ công thức Toán và hình cắt học liệu SGK.",
+    ],
+  },
+];
 
-function GuideImage({ src, alt }: { src: string; alt: string }) {
+const STEP_CYCLE_MS = 4600;
+
+function GuideStepSimulator({ stepIndex }: { stepIndex: number }) {
+  if (stepIndex === 0) {
+    return (
+      <div className="animate-fade-in mx-auto w-full max-w-sm space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="text-center text-sm font-extrabold text-slate-900">
+          Đăng nhập vào EduPlan AI
+        </div>
+        <div className="rounded-xl bg-blue-600 py-2.5 text-center text-xs font-bold text-white shadow-sm">
+          G &nbsp;Tiếp tục với Google (Khuyên dùng)
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-center text-xs">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 py-2 font-semibold text-slate-700">
+            Email &amp; Mật khẩu
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 py-2 font-semibold text-slate-700">
+            SĐT + Mã 6 số
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stepIndex === 1) {
+    return (
+      <div className="animate-fade-in space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 px-3 py-2 font-bold text-slate-900">
+            Lớp: Lớp 4 ▾
+          </div>
+          <div className="rounded-xl border border-blue-200 bg-blue-50/50 px-3 py-2 font-bold text-slate-900">
+            Môn: Toán ▾
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl border-2 border-blue-600 bg-blue-50/40 px-3 py-2">
+            <div className="min-w-0">
+              <div className="truncate font-bold text-slate-900">
+                ✓ Bài 54. Phân số và phép chia số tự nhiên
+              </div>
+              <div className="text-[11px] font-semibold text-emerald-700">
+                Đã tự nạp đủ trang SGK &amp; đối chiếu trang SGV
+              </div>
+            </div>
+            <span className="shrink-0 rounded-md bg-blue-600 px-2 py-0.5 font-bold text-white tabular-nums">
+              2 tiết
+            </span>
+          </div>
+          <div className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-1.5 text-slate-500">
+            <span className="truncate">Bài 55. Tính chất cơ bản của phân số</span>
+            <span className="shrink-0 tabular-nums">2 tiết</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stepIndex === 2) {
+    return (
+      <div className="animate-fade-in space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5">
+          <span className="font-bold text-slate-800">Bám sát Sách giáo viên (SGV tự động)</span>
+          <span
+            aria-hidden="true"
+            className="flex h-5 w-10 shrink-0 items-center justify-end rounded-full bg-blue-600 px-0.5"
+          >
+            <span className="h-4 w-4 rounded-full bg-white shadow" />
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5">
+          <span className="font-bold text-slate-800">
+            Tích hợp Năng lực số (TT 02/2025/TT-BGDĐT)
+          </span>
+          <span
+            aria-hidden="true"
+            className="flex h-5 w-10 shrink-0 items-center justify-end rounded-full bg-blue-600 px-0.5"
+          >
+            <span className="h-4 w-4 rounded-full bg-white shadow" />
+          </span>
+        </div>
+        <div className="rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 py-2.5 text-center text-xs font-bold text-white shadow-sm">
+          Tạo giáo án ngay &rarr;
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <figure className="guide-image-card">
-      <img src={src} alt={alt} loading="lazy" />
-      <figcaption>{alt}</figcaption>
-    </figure>
+    <div className="animate-fade-in space-y-2.5 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-bold text-emerald-700">
+          ✓ Đạt kiểm định CV 2345
+        </span>
+        <div className="flex items-center gap-1.5">
+          <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-bold text-blue-700">
+            Đối chiếu SGK gốc
+          </span>
+          <span className="rounded-lg bg-blue-600 px-3 py-1 font-bold text-white shadow-sm">
+            Xuất Word (.docx)
+          </span>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 items-center gap-2.5">
+        <img
+          src="/showcase/sgk-toan4-p22.webp"
+          alt="Trang SGK Toán 4 đối chiếu"
+          className="h-28 w-full rounded-lg border border-slate-200 object-cover"
+        />
+        <div className="editorial-a4-serif h-28 rounded-lg border border-slate-300 bg-white p-2.5">
+          <div className="text-center font-bold text-[#1f4e79]">KẾ HOẠCH BÀI DẠY</div>
+          <div className="mt-1 grid grid-cols-2 border border-slate-800 text-[10px]">
+            <div className="border-r border-slate-800 bg-[#d9eaf7] py-0.5 text-center font-bold">
+              HĐ GV
+            </div>
+            <div className="bg-[#d9eaf7] py-0.5 text-center font-bold">HĐ HS</div>
+          </div>
+          <div className="mt-1.5 font-sans text-[10.5px] font-medium text-slate-500">
+            Chuẩn Times New Roman 14pt...
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
 export function GuideModal({ isOpen, onClose }: GuideModalProps) {
+  const [stepIdx, setStepIdx] = useState(0);
+  const isHoveredRef = useRef(false);
+  const elapsedMsRef = useRef(0);
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+    setStepIdx(0);
+    elapsedMsRef.current = 0;
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -44,234 +203,187 @@ export function GuideModal({ isOpen, onClose }: GuideModalProps) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
+  useEffect(() => {
+    if (!isOpen || typeof window === "undefined") return;
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dtMs = Math.min(80, Math.max(0, now - lastTs));
+      lastTs = now;
+
+      if (!isHoveredRef.current) {
+        elapsedMsRef.current += dtMs;
+        if (elapsedMsRef.current >= STEP_CYCLE_MS) {
+          elapsedMsRef.current = 0;
+          setStepIdx((prev) => (prev + 1) % GUIDE_STEPS_V2.length);
+        }
+      }
+
+      if (progressBarRef.current) {
+        const p = Math.min(1, Math.max(0, elapsedMsRef.current / STEP_CYCLE_MS));
+        progressBarRef.current.style.transform = `scaleX(${p.toFixed(3)})`;
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen]);
+
   if (!isOpen) return null;
+
+  const currentStep = GUIDE_STEPS_V2[stepIdx];
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm animate-in fade-in duration-200 sm:p-6"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 p-3 sm:p-5 backdrop-blur-sm animate-fade-in"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="guide-modal-title"
     >
       <section
-        className="guide-modal-shell animate-in zoom-in-95 duration-200"
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl bg-white shadow-2xl ring-1 ring-slate-900/10 animate-scale-in"
         onClick={(event) => event.stopPropagation()}
       >
         {/* Header */}
-        <header className="guide-modal-header">
+        <header className="flex items-center justify-between gap-4 border-b border-slate-100 bg-slate-50/80 px-5 py-4 sm:px-6">
           <div className="min-w-0">
-            <span className="guide-kicker">EduPlan AI • Hướng dẫn nhanh</span>
-            <h2 id="guide-modal-title">Hướng dẫn sử dụng EduPlan AI</h2>
-            <p>Quy trình 5 bước soạn giáo án chuẩn Công văn 2345/BGDĐT-GDTH từ tạo tài khoản đến xuất file Word.</p>
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+              Quy trình mới tinh gọn · Không cần chọn trang thủ công
+            </span>
+            <h2
+              id="guide-modal-title"
+              className="mt-0.5 text-lg sm:text-xl font-extrabold leading-tight text-slate-900"
+            >
+              Hướng dẫn soạn giáo án trong 4 bước
+            </h2>
           </div>
-          <button type="button" className="guide-close-button" onClick={onClose} aria-label="Đóng hướng dẫn">
-            ×
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hướng dẫn"
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-xl font-bold text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+          >
+            &times;
           </button>
         </header>
 
         {/* Body */}
-        <div className="guide-modal-body">
-          <article className="guide-document">
-            {/* Quick Hero Banner */}
-            <section className="guide-hero">
-              <div>
-                <p className="guide-eyebrow">Quy trình tinh gọn</p>
-                <h1>Soạn giáo án với EduPlan AI</h1>
-                <p>
-                  Tích hợp trực tiếp kho sách giáo khoa số hóa NXB Giáo Dục Việt Nam, tự động thiết kế tiến trình 4 hoạt động bài dạy chuẩn bảng biểu 2 cột và xuất file Word hoàn chỉnh.
-                </p>
-              </div>
-              <div className="guide-quick-card" aria-label="5 bước nhanh">
-                <div><strong>1</strong><span>Đăng ký & Đăng nhập</span></div>
-                <div><strong>2</strong><span>Thông tin bài dạy</span></div>
-                <div><strong>3</strong><span>Chọn trang SGK</span></div>
-                <div><strong>4</strong><span>Tùy chọn nâng cao</span></div>
-                <div><strong>5</strong><span>Tạo bài & Xuất Word</span></div>
-              </div>
-            </section>
+        <div
+          onMouseEnter={() => {
+            isHoveredRef.current = true;
+          }}
+          onMouseLeave={() => {
+            isHoveredRef.current = false;
+          }}
+          className="flex-1 space-y-5 overflow-y-auto p-5 sm:p-6"
+        >
+          {/* 4-Step Interactive Stepper */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" role="tablist" aria-label="Các bước hướng dẫn">
+            {GUIDE_STEPS_V2.map((st, idx) => {
+              const isCurrent = idx === stepIdx;
+              return (
+                <button
+                  key={st.num}
+                  type="button"
+                  role="tab"
+                  aria-selected={isCurrent}
+                  onClick={() => {
+                    setStepIdx(idx);
+                    elapsedMsRef.current = 0;
+                  }}
+                  className={`relative min-h-[56px] overflow-hidden rounded-2xl border p-3 text-left transition-all ${
+                    isCurrent
+                      ? "border-blue-600 bg-blue-50/60 shadow-sm"
+                      : "border-slate-200 bg-white hover:bg-slate-50"
+                  }`}
+                >
+                  <div
+                    className={`text-xs font-extrabold ${
+                      isCurrent ? "text-blue-700" : "text-slate-400"
+                    }`}
+                  >
+                    BƯỚC {st.num}
+                  </div>
+                  <div className="mt-0.5 truncate text-xs sm:text-[13px] font-bold text-slate-900">
+                    {st.shortTitle}
+                  </div>
+                  {isCurrent ? (
+                    <div className="absolute inset-x-0 bottom-0 h-[2.5px] bg-blue-100">
+                      <div
+                        ref={progressBarRef}
+                        className="h-full origin-left bg-blue-600 will-change-transform"
+                        style={{ transform: "scaleX(0)" }}
+                      />
+                    </div>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
 
-            {/* BƯỚC 1: ĐĂNG KÝ & ĐĂNG NHẬP */}
-            <section className="guide-section">
-              <div className="guide-section-title">
-                <StepBadge>1</StepBadge>
-                <div>
-                  <p>Khởi đầu</p>
-                  <h3>Đăng ký & Đăng nhập tài khoản</h3>
-                </div>
-              </div>
+          {/* Active Step Detail + Live Simulated Studio Stage */}
+          <div className="grid min-h-[270px] grid-cols-1 items-center gap-5 rounded-2xl border border-slate-200/90 bg-slate-50/80 p-5 md:grid-cols-12">
+            <div className="space-y-2.5 md:col-span-5">
+              <span className="inline-flex items-center rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
+                {currentStep.badge}
+              </span>
+              <h3 className="text-base sm:text-lg font-extrabold leading-snug text-slate-900">
+                {currentStep.title}
+              </h3>
+              <ul className="space-y-2 text-xs sm:text-[13px] leading-relaxed text-slate-600">
+                {currentStep.points.map((pt, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span aria-hidden="true" className="mt-0.5 font-bold text-emerald-600">
+                      ✓
+                    </span>
+                    <span>{pt}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
 
-              <div className="guide-step-grid">
-                <div>
-                  <p>Thầy/cô có thể tạo tài khoản và đăng nhập bằng 3 hình thức thuận tiện:</p>
-                  <ul className="guide-check-list">
-                    <li>
-                      <strong>Email:</strong> Điền Họ tên, Email, Mật khẩu &rarr; Bấm link xác minh trong hộp thư &rarr; Chọn <em>“Tôi đã xác minh”</em>.
-                    </li>
-                    <li>
-                      <strong>Số điện thoại:</strong> Điền SĐT (10 số) và Mật khẩu. <em>Lưu ý quan trọng:</em> Hãy ghi nhớ <strong>Mã code khôi phục 6 số</strong> để tự đặt lại mật khẩu nếu quên.
-                    </li>
-                    <li>
-                      <strong>Google:</strong> Bấm <em>“Tiếp tục với Google”</em> để đăng nhập nhanh 1-chạm.
-                    </li>
-                  </ul>
-                  <p className="guide-note">
-                    Nút <strong>“Hướng dẫn sử dụng”</strong> luôn hiển thị sẵn trên màn hình đăng nhập để xem lại bất cứ lúc nào.
-                  </p>
-                </div>
-                <div>
-                  <GuideImage src={guideImages.authLogin} alt="Màn hình Đăng nhập với nút Hướng dẫn sử dụng bên ngoài" />
-                </div>
-              </div>
-            </section>
-
-            {/* BƯỚC 2: THÔNG TIN BÀI HỌC */}
-            <section className="guide-section">
-              <div className="guide-section-title">
-                <StepBadge>2</StepBadge>
-                <div>
-                  <p>Mục 1 trên màn hình</p>
-                  <h3>Nhập thông tin bài dạy</h3>
-                </div>
-              </div>
-
-              <div className="guide-step-grid">
-                <div>
-                  <p>Tại mục <strong>“1. Thông tin bài học”</strong>, thầy/cô điền các thông số cơ bản:</p>
-                  <ul className="guide-check-list">
-                    <li><strong>Môn học:</strong> Tiếng Việt, Toán, Đạo đức, Tự nhiên và Xã hội...</li>
-                    <li><strong>Lớp:</strong> Khối lớp từ Lớp 1 đến Lớp 5 (Bộ sách Kết nối tri thức).</li>
-                    <li><strong>Tên bài học:</strong> Nhập đúng tên bài theo phân phối chương trình (VD: <em>Bài 8. Xử lí bất hoà với bạn bè</em>).</li>
-                    <li><strong>Thời lượng / Số tiết:</strong> Chọn số tiết của bài (mặc định 35 phút/tiết).</li>
-                    <li><strong>Yêu cầu riêng:</strong> Nhập thêm nếu bài có định hướng đặc thù.</li>
-                  </ul>
-                </div>
-                <div>
-                  <GuideImage src={guideImages.lessonInfo} alt="Mục nhập thông tin bài học" />
-                </div>
-              </div>
-            </section>
-
-            {/* BƯỚC 3: CHỌN TRANG SGK BÀI DẠY */}
-            <section className="guide-section">
-              <div className="guide-section-title">
-                <StepBadge>3</StepBadge>
-                <div>
-                  <p>Mục 2 trên màn hình</p>
-                  <h3>Chọn trang SGK từ kho số hóa NXBGD (taphuan.nxbgd.vn)</h3>
-                </div>
-              </div>
-
-              <div className="guide-step-grid">
-                <div>
-                  <p>
-                    Hệ thống tự động liên kết bộ sách giáo khoa điện tử tương ứng với Môn và Lớp đã chọn. Thầy/cô thao tác theo 3 bước:
-                  </p>
-                  <ol className="guide-check-list">
-                    <li>
-                      Bấm nút <strong>“+ Chọn trang SGK bài dạy”</strong> tại Mục 2.
-                    </li>
-                    <li>
-                      Tại ô <em>“Nhảy trang hoặc chọn dải trang”</em>, nhập số trang hoặc dải trang (ví dụ: <kbd>12</kbd> hoặc <kbd>12-17</kbd>) &rarr; bấm <strong>“Xem & Chọn”</strong> &rarr; bấm <strong>“+ Chọn trang ... vào bài dạy”</strong>.
-                    </li>
-                    <li>
-                      Bấm nút <strong>“Nạp x trang vào bài dạy”</strong> ở góc dưới bên phải để nạp dữ liệu sách chuẩn nét vào bài.
-                    </li>
-                  </ol>
-                  <p className="guide-note">
-                    Kho sách NXBGD tích hợp sẵn giúp AI bám sát 100% ngữ liệu, hình ảnh và câu hỏi SGK.
-                  </p>
-                </div>
-                <div>
-                  <GuideImage src={guideImages.sgkSelectRange} alt="Chọn dải trang 12-17 và nạp thành công vào bài dạy" />
-                </div>
-              </div>
-            </section>
-
-            {/* BƯỚC 4: TÙY CHỌN NÂNG CAO */}
-            <section className="guide-section">
-              <div className="guide-section-title">
-                <StepBadge>4</StepBadge>
-                <div>
-                  <p>Mục 3 trên màn hình</p>
-                  <h3>Cá nhân hóa bài giảng (Tùy chọn nâng cao)</h3>
-                </div>
-              </div>
-
-              <div className="guide-step-grid">
-                <div>
-                  <p>Nếu muốn bài dạy mang nét riêng và phù hợp với thực tế lớp học, bấm nút <strong>“Mở rộng”</strong>:</p>
-                  <ul className="guide-check-list">
-                    <li>
-                      <strong>Tích hợp Năng lực số (TT 02/2025/TT-BGDĐT):</strong> Tự động chèn Yêu cầu cần đạt năng lực số Bậc 1 phù hợp bài dạy.
-                    </li>
-                    <li>
-                      <strong>Phong cách giáo án:</strong> Chọn <em>“Dạy thật trên lớp”</em> (kịch bản chi tiết, đối thoại GV–HS thực tế).
-                    </li>
-                    <li>
-                      <strong>Đối tượng HS & Địa phương:</strong> Tùy chọn học sinh đại trà, vùng khó, điểm trường lẻ và nhập Tỉnh thành để ngữ liệu gần gũi với học sinh.
-                    </li>
-                  </ul>
-                  <p className="text-xs text-slate-500">
-                    Bấm <strong>“Lưu tùy chọn”</strong> sau khi điều chỉnh. Nếu không cần chỉnh sâu, thầy/cô có thể để mặc định.
-                  </p>
-                </div>
-                <div>
-                  <GuideImage src={guideImages.advancedFields} alt="Giao diện Tích hợp Năng lực số và Cá nhân hóa giáo án" />
-                </div>
-              </div>
-            </section>
-
-            {/* BƯỚC 5: TẠO VÀ XUẤT GIÁO ÁN */}
-            <section className="guide-section guide-final-section">
-              <div className="guide-section-title">
-                <StepBadge>5</StepBadge>
-                <div>
-                  <p>Hoàn thiện</p>
-                  <h3>Tạo giáo án và Xuất file Word (.docx)</h3>
-                </div>
-              </div>
-
-              <div className="guide-step-grid">
-                <div>
-                  <ol className="guide-check-list">
-                    <li>
-                      <strong>Nhấn “Tạo giáo án ngay”:</strong> Chờ khoảng <strong>3–5 phút</strong> để AI thiết kế tiến trình 4 hoạt động CV 2345 (<em>Khởi động &rarr; Khám phá &rarr; Luyện tập &rarr; Vận dụng</em>) dưới dạng bảng 2 cột Hoạt động của GV và Hoạt động của HS.
-                    </li>
-                    <li>
-                      <strong>Xem trước khổ A4:</strong> Đọc soát trực tiếp nội dung bài dạy trên khung giấy A4 chuẩn lề, typography rõ ràng.
-                    </li>
-                    <li>
-                      <strong>Nhấn “Xuất Word”:</strong> Nút màu cam/đỏ ở góc trên bên phải màn hình để tải ngay file <strong>.docx</strong> về máy tính.
-                    </li>
-                  </ol>
-                  <p className="guide-note">
-                    File Word chuẩn lề in ấn (2cm - 2.5cm), mở bằng Microsoft Word để in hoặc gửi chuyên môn ngay.
-                  </p>
-                </div>
-                <div>
-                  <GuideImage src={guideImages.previewExport} alt="Màn hình xem trước khổ A4 và nút Xuất Word góc trên bên phải" />
-                </div>
-              </div>
-            </section>
-
-            {/* GHI CHÚ QUAN TRỌNG */}
-            <section className="guide-tips">
-              <h3>Lưu ý quan trọng</h3>
-              <div className="guide-tip-grid">
-                <p><strong>Nạp đủ trang:</strong> Chọn đủ các trang liên tiếp của bài học (VD: 12 đến 17) để tiến trình bài dạy liền mạch.</p>
-                <p><strong>Tùy chọn nâng cao:</strong> Tận dụng cá nhân hóa để bài dạy sát với đối tượng học sinh của lớp mình.</p>
-                <p><strong>Chỉnh sửa linh hoạt:</strong> File Word xuất ra chuẩn bảng biểu Công văn 2345, thầy/cô thoải mái bổ sung thêm tên trường, người dạy trước khi in.</p>
-                <p><strong>Hỗ trợ kỹ thuật:</strong> Nhóm Zalo hỗ trợ luôn sẵn sàng giải đáp thắc mắc và cập nhật tính năng mới.</p>
-              </div>
-            </section>
-          </article>
+            <div className="md:col-span-7">
+              <GuideStepSimulator stepIndex={stepIdx} />
+            </div>
+          </div>
         </div>
 
         {/* Footer */}
-        <footer className="guide-modal-footer">
-          <span>Chúc thầy/cô sử dụng EduPlan AI hiệu quả và có những tiết dạy thành công!</span>
-          <button type="button" className="btn-primary" onClick={onClose}>Đã hiểu</button>
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/80 px-5 py-3.5 sm:px-6 text-xs text-slate-500">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setStepIdx((prev) => (prev - 1 + GUIDE_STEPS_V2.length) % GUIDE_STEPS_V2.length);
+                elapsedMsRef.current = 0;
+              }}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 shadow-sm transition-all hover:bg-slate-50 active:scale-[0.98]"
+            >
+              &larr; Bước trước
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStepIdx((prev) => (prev + 1) % GUIDE_STEPS_V2.length);
+                elapsedMsRef.current = 0;
+              }}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 shadow-sm transition-all hover:bg-slate-50 active:scale-[0.98]"
+            >
+              Bước tiếp &rarr;
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-blue-600 px-5 py-2 text-xs sm:text-sm font-bold text-white shadow-sm transition-all hover:bg-blue-700 active:scale-[0.98]"
+          >
+            Đã hiểu &amp; Đóng
+          </button>
         </footer>
       </section>
     </div>

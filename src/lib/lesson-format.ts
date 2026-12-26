@@ -294,13 +294,38 @@ export function sanitizeMaterials(materials?: { teacher?: string[]; students?: s
   };
 }
 
+export function mergeDuplicateLabeledOutcomes(items: string[]): string[] {
+  const result: string[] = [];
+  const groups = new Map<string, { index: number; label: string; details: Set<string> }>();
+  for (const item of items) {
+    const match = item.match(/^\s*[-–—•*]?\s*([^:：]+?)\s*[:：]\s*(.+)$/u);
+    if (!match) {
+      result.push(item);
+      continue;
+    }
+    const [, label, detail] = match;
+    const key = label.normalize("NFC").toLowerCase().replace(/\s+/g, " ").replace(/^năng lực /, "");
+    let group = groups.get(key);
+    if (!group) {
+      group = { index: result.length, label, details: new Set<string>() };
+      groups.set(key, group);
+      result.push("");
+    }
+    group.details.add(detail.trim());
+  }
+  for (const { index, label, details } of groups.values()) {
+    result[index] = label + ": " + [...details].join("; ").replace(/[.;]; /g, "; ");
+  }
+  return result;
+}
+
 export function ensureNonEmptyOutcomes(
   outcomes: Partial<LessonOutcomes> | undefined,
   lessonTitle: string = "bài học",
 ): LessonOutcomes {
-  const general = safeStringArray(outcomes?.generalCompetencies);
-  const specific = safeStringArray(outcomes?.specificCompetencies);
-  const qualities = safeStringArray(outcomes?.qualities);
+  const general = mergeDuplicateLabeledOutcomes(safeStringArray(outcomes?.generalCompetencies));
+  const specific = mergeDuplicateLabeledOutcomes(safeStringArray(outcomes?.specificCompetencies));
+  const qualities = mergeDuplicateLabeledOutcomes(safeStringArray(outcomes?.qualities));
   const knowledge = safeStringArray(outcomes?.knowledgeAndSkills);
   const digital = safeStringArray(outcomes?.digitalCompetencies);
 
@@ -314,7 +339,7 @@ export function ensureNonEmptyOutcomes(
     specificCompetencies: specific.length
       ? specific
       : [
-          `Năng lực ngôn ngữ: đọc đúng, viết đúng, hiểu nội dung bài học "${lessonTitle}" và vận dụng vào thực tế.`,
+          `Vận dụng kiến thức, kĩ năng của bài "${lessonTitle}" để hoàn thành nhiệm vụ và trình bày cách thực hiện.`,
         ],
     qualities: qualities.length
       ? qualities

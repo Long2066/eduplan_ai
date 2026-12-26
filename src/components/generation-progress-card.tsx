@@ -37,6 +37,37 @@ const stageLabels: Record<string, string> = {
   completed: "Hoàn tất",
 };
 
+const PIPELINE_MILESTONES = [
+  { id: 0, label: "Đọc SGK & SGV" },
+  { id: 1, label: "Khóa dữ kiện & YCCĐ" },
+  { id: 2, label: "Lập tiến trình tiết" },
+  { id: 3, label: "Soạn kịch bản GV–HS" },
+  { id: 4, label: "Kiểm định & hoàn thiện" },
+] as const;
+
+const STAGE_TO_MILESTONE: Record<string, number> = {
+  initialize: 0,
+  ocr: 0,
+  "source-preparation": 0,
+  "source-facts": 1,
+  "section-outcomes": 1,
+  blueprint: 2,
+  "lesson-map": 2,
+  "period-blueprint": 2,
+  "section-materials": 2,
+  "period-phase": 3,
+  "period-generation": 3,
+  "section-assessment": 3,
+  assembly: 4,
+  "subject-validation": 4,
+  repair: 4,
+  "phase-repair": 4,
+  "final-validation": 4,
+  persistence: 4,
+  "quota-settlement": 4,
+  completed: 5,
+};
+
 const phaseNames: Record<string, string> = {
   warmup: "Khởi động",
   explore: "Khám phá",
@@ -91,11 +122,19 @@ export function GenerationProgressCard({
   const percent = Math.min(100, Math.max(0, Math.round(job.progress.percent)));
   const isNonRetryable = isJobBlockedByNonRetryableError(job);
   const isFailed = job.status === "failed" || isNonRetryable;
+  const isCompleted = job.status === "completed";
+
+  const activeMilestone = isCompleted
+    ? 5
+    : (STAGE_TO_MILESTONE[job.currentStage] ?? 0);
+
   const tone = isFailed
-    ? "border-red-200 bg-red-50"
+    ? "border-red-200 bg-red-50/90"
     : job.status === "cancelled"
       ? "border-slate-200 bg-slate-50"
-      : "border-brand-200 bg-gradient-to-r from-brand-50 to-white";
+      : isCompleted
+        ? "border-emerald-200 bg-emerald-50/50"
+        : "border-slate-200/90 bg-white";
 
   const periodIndex = resolvePeriodIndex(job);
   const phaseLabel = resolvePhaseLabel(job);
@@ -103,73 +142,144 @@ export function GenerationProgressCard({
   const isOcrPending = job.currentStage === "ocr" && job.stageCursor.position < job.stageCursor.total;
 
   return (
-    <section className={"mb-2.5 shrink-0 rounded-2xl border px-4 py-3.5 shadow-sm " + tone} aria-live="polite">
+    <section
+      className={"mb-2.5 shrink-0 rounded-2xl border px-4 py-3.5 shadow-sm ring-1 ring-slate-900/5 " + tone}
+      aria-live="polite"
+    >
+      {/* Header Row */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full bg-white px-2.5 py-1 text-[10px] font-black uppercase tracking-[0.15em] text-brand-600 shadow-sm">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand-700 ring-1 ring-brand-200/80">
+              {!terminal && isActive ? (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-brand-600" />
+              ) : null}
               Quy trình soạn nhiều bước
             </span>
-            <span className="text-xs font-bold text-slate-700">{stageName}</span>
+            <span className="text-xs font-bold text-slate-900">{stageName}</span>
             {periodIndex ? (
-              <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+              <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-700 tabular-nums">
                 Tiết {periodIndex}{job.progress.totalPeriods ? `/${job.progress.totalPeriods}` : ""}
               </span>
             ) : null}
             {phaseLabel ? (
-              <span className="rounded bg-brand-100 px-2 py-0.5 text-xs font-semibold text-brand-700">
+              <span className="rounded-md bg-brand-50 px-2 py-0.5 text-xs font-semibold text-brand-700 ring-1 ring-brand-200/70">
                 {phaseLabel}
               </span>
             ) : null}
           </div>
 
-          <p className="mt-2 text-sm font-semibold leading-5 text-slate-700">{job.progress.message}</p>
-
-          {job.error ? (
-            <div className="mt-1.5 rounded-lg border border-red-200 bg-red-100/60 px-2.5 py-1.5 text-xs font-medium text-red-800">
-              <span className="font-bold">Lỗi ({job.error.code}): </span>
-              <span>{job.error.message}</span>
-              {isNonRetryable ? (
-                <span className="ml-1 block text-[11px] text-red-700">
-                  Bước này đã đạt giới hạn thử lại tự động hoặc gặp lỗi chặn. Bạn có thể hủy yêu cầu để điểm lưu hoàn trả lượt sử dụng đã đặt trước nếu chưa hoàn thành giáo án.
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-
-          {/* Background worker / OCR preservation notice */}
-          {!terminal ? (
-            <p className="mt-2 text-[11px] leading-4 text-slate-500">
-              Lưu ý: Đóng tab trình duyệt sẽ ngắt lượt gửi yêu cầu từ máy của bạn. Khi mở lại, tiến trình sẽ tiếp tục từ trạm lưu hợp lệ gần nhất.
-              {isOcrPending ? " Nếu đang xử lý ảnh SGK, có thể cần giữ nguyên hoặc tải lại ảnh SGK tương ứng." : ""}
-            </p>
-          ) : null}
+          <p className="mt-1.5 text-xs sm:text-[13px] font-semibold leading-5 text-slate-700">
+            {job.progress.message}
+          </p>
         </div>
-        <span className="text-lg font-black tabular-nums text-brand-700">{percent}%</span>
+
+        <div className="flex items-center gap-2">
+          <span className={`text-lg font-extrabold tabular-nums ${isFailed ? "text-red-700" : isCompleted ? "text-emerald-700" : "text-brand-700"}`}>
+            {percent}%
+          </span>
+        </div>
       </div>
 
-      <div className="mt-3 h-2 overflow-hidden rounded-full bg-white shadow-inner">
+      {/* 5-Stage Visual Pipeline Stepper */}
+      <div className="mt-3 grid grid-cols-5 gap-1.5">
+        {PIPELINE_MILESTONES.map((step) => {
+          const isDone = activeMilestone > step.id;
+          const isCurrent = activeMilestone === step.id && !isCompleted;
+          return (
+            <div key={step.id} className="min-w-0">
+              <div
+                className={`h-1.5 w-full rounded-full transition-all duration-300 ${
+                  isDone
+                    ? "bg-emerald-500"
+                    : isCurrent
+                      ? isFailed
+                        ? "bg-red-500"
+                        : "bg-brand-600 animate-pulse"
+                      : "bg-slate-200"
+                }`}
+              />
+              <div className="mt-1.5 flex items-center gap-1">
+                {isDone ? (
+                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                    <svg className="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                    </svg>
+                  </span>
+                ) : (
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      isCurrent ? (isFailed ? "bg-red-500" : "bg-brand-600") : "bg-slate-300"
+                    }`}
+                  />
+                )}
+                <span
+                  className={`truncate text-[10px] leading-tight ${
+                    isDone
+                      ? "font-semibold text-emerald-800"
+                      : isCurrent
+                        ? "font-bold text-slate-900"
+                        : "font-medium text-slate-400"
+                  }`}
+                  title={step.label}
+                >
+                  {step.label}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Error Detail */}
+      {job.error ? (
+        <div className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+          <span className="font-bold">Lỗi ({job.error.code}): </span>
+          <span>{job.error.message}</span>
+          {isNonRetryable ? (
+            <span className="mt-1 block text-[11px] text-red-700">
+              Bước này đã đạt giới hạn thử lại tự động hoặc gặp lỗi chặn. Bạn có thể hủy yêu cầu để điểm lưu hoàn trả lượt sử dụng đã đặt trước nếu chưa hoàn thành giáo án.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Progress Bar & Actions */}
+      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
         <div
-          className="h-full rounded-full bg-gradient-to-r from-brand-500 via-brand-400 to-emerald-500 transition-[width] duration-500"
-          style={{ width: percent + "%" }}
+          className={`h-full rounded-full transition-all duration-300 ${
+            isFailed ? "bg-red-500" : isCompleted ? "bg-emerald-500" : "bg-brand-600"
+          }`}
+          style={{ width: `${percent}%` }}
         />
       </div>
 
       {!terminal ? (
-        <div className="mt-3 flex flex-wrap justify-end gap-2">
-          {!isActive && !isNonRetryable ? (
-            <button type="button" className="btn-primary px-4 py-2 text-xs" onClick={onResume}>
-              Tiếp tục tiến trình
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-[11px] leading-4 text-slate-500">
+            Lưu ý: Đóng tab trình duyệt sẽ ngắt lượt gửi yêu cầu từ máy của bạn. Khi mở lại, tiến trình sẽ tiếp tục từ trạm lưu hợp lệ gần nhất.
+            {isOcrPending ? " Nếu đang xử lý ảnh SGK, có thể cần giữ nguyên hoặc tải lại ảnh SGK tương ứng." : ""}
+          </p>
+
+          <div className="flex shrink-0 items-center gap-2">
+            {!isActive && !isNonRetryable ? (
+              <button
+                type="button"
+                onClick={onResume}
+                className="min-h-[38px] rounded-xl bg-brand-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition hover:bg-brand-700 active:scale-[0.98]"
+              >
+                Tiếp tục tiến trình
+              </button>
+            ) : null}
+            <button
+              type="button"
+              disabled={isCancelling}
+              onClick={onCancel}
+              className="min-h-[38px] rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 ring-1 ring-slate-200 transition hover:bg-red-50 hover:text-red-700 hover:ring-red-200 disabled:opacity-50"
+            >
+              {isCancelling ? "Đang hủy..." : "Hủy yêu cầu"}
             </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn-secondary px-4 py-2 text-xs disabled:opacity-50"
-            disabled={isCancelling}
-            onClick={onCancel}
-          >
-            {isCancelling ? "Đang hủy..." : "Hủy yêu cầu"}
-          </button>
+          </div>
         </div>
       ) : null}
     </section>

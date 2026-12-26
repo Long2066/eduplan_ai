@@ -1,19 +1,21 @@
 "use client";
 
 import {
+  ALL_GATEWAY_MODELS,
   DEFAULT_AI_GATEWAY_SETTINGS,
-  GATEWAY_OCR_MODELS,
-  GATEWAY_TEXT_MODELS,
   OPENAI_OCR_MODELS,
   OPENAI_TEXT_MODELS,
+  mergeLiveGatewayModels,
   type AiGatewaySettings,
   type AiRoutingMode,
+  type GatewayModelItem,
 } from "@shared/ai-gateway-catalog";
 
 import { useEffect, useMemo, useState } from "react";
 import { signInWithEmailAndPassword, signInWithPopup, signOut } from "firebase/auth";
 import { SecurityView } from "@/components/security-view";
 import { GatewayModelTester } from "@/components/gateway-model-tester";
+import { HeaderMarqueeManager } from "@/components/header-marquee-manager";
 import { getFirebaseClientAuth, googleAuthProvider } from "@/lib/firebase-client";
 import type { SecurityDashboardData } from "@/lib/security";
 import type { SecurityEventReviewStatus } from "@shared/security-contract";
@@ -201,7 +203,7 @@ const tabs = [
   { id: "lessons", label: "Giáo án" },
   { id: "payments", label: "Thanh toán" },
   { id: "feedback", label: "Góp ý" },
-  { id: "support", label: "Thanh hỗ trợ" },
+  { id: "support", label: "Chữ chạy đầu trang" },
   { id: "settings", label: "Cấu hình" },
   { id: "policies", label: "Chính sách" },
   { id: "audit", label: "Audit log" },
@@ -375,10 +377,47 @@ export default function AdminPage() {
   });
   const [showGatewayKey, setShowGatewayKey] = useState(false);
   const [showOpenAiKey, setShowOpenAiKey] = useState(false);
+  const [gatewayModels, setGatewayModels] = useState<GatewayModelItem[]>(ALL_GATEWAY_MODELS);
+  const [gatewaySyncStatus, setGatewaySyncStatus] = useState<{
+    busy: boolean;
+    message?: string;
+    ok?: boolean;
+  }>({ busy: false });
   const [openaiTestStatus, setOpenaiTestStatus] = useState<{
     busy: boolean;
     result?: { ok: boolean; message: string; latencyMs?: number };
   }>({ busy: false });
+
+  async function syncGatewayModels() {
+    setGatewaySyncStatus({ busy: true });
+    try {
+      const res = await api<{
+        ok: boolean;
+        liveCount?: number;
+        hydrogenCount?: number;
+        latencyMs?: number;
+        liveModels?: Array<{ id: string; ownedBy?: string }>;
+        models?: GatewayModelItem[];
+        error?: string;
+      }>("/api/admin/settings/gateway-models");
+      const merged = Array.isArray(res.models) && res.models.length > 0
+        ? res.models
+        : mergeLiveGatewayModels(res.liveModels || []);
+      setGatewayModels(merged);
+      const hydroNote = res.hydrogenCount ? ` (gồm ${res.hydrogenCount} model Hydrogen)` : "";
+      setGatewaySyncStatus({
+        busy: false,
+        ok: true,
+        message: `Đã đồng bộ ${res.liveCount ?? merged.length} model trực tiếp từ CLI Gateway${hydroNote} · ${res.latencyMs ?? 0}ms`,
+      });
+    } catch (e: unknown) {
+      setGatewaySyncStatus({
+        busy: false,
+        ok: false,
+        message: e instanceof Error ? e.message : "Không thể đồng bộ model từ CLI Gateway.",
+      });
+    }
+  }
 
   function updateAiGateway(patch: Partial<AiGatewaySettings>) {
     setSystem((prev) => ({
@@ -470,6 +509,7 @@ export default function AdminPage() {
   const [grantTarget, setGrantTarget] = useState<ManagedUser | null>(null);
   const [grantCreditsAmount, setGrantCreditsAmount] = useState(25);
   const [deductAmount, setDeductAmount] = useState(10);
+  const [marqueeRefreshKey, setMarqueeRefreshKey] = useState(0);
 
   const pagedUsers = useMemo(() => slicePage(users, clampPage(userPage, users.length)), [users, userPage]);
   const selectablePagedUsers = useMemo(() => pagedUsers.filter((user) => user.uid !== admin?.uid), [pagedUsers, admin?.uid]);
@@ -581,6 +621,7 @@ export default function AdminPage() {
       if (nextTab === "payments") await loadPayments();
       if (nextTab === "policies") await loadPolicies();
       if (nextTab === "audit") await loadAudit();
+      if (nextTab === "support") setMarqueeRefreshKey((k) => k + 1);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : "Không thể tải dữ liệu.");
     } finally {
@@ -1214,22 +1255,25 @@ export default function AdminPage() {
         ) : null}
 
         {tab === "support" ? (
-          <div className="card form-card" style={{ marginTop: 14 }}>
-            <div className="section-title-row">
-              <div>
-                <p className="eyebrow">Header trang chính</p>
-                <h2>Thanh hỗ trợ thay thế bảng LED</h2>
-                <p className="muted">Bảng chữ chạy đã được bỏ. Header trang chính dùng cấu trúc nhận diện, điều hướng gọn và dropdown Hỗ trợ.</p>
-              </div>
-            </div>
-            <div className="support-admin-grid">
-              {supportLinks.map((item) => (
-                <div key={item.label} className="support-admin-card">
-                  <strong>{item.label}</strong>
-                  <p>{item.value}</p>
-                  {item.href ? <a href={item.href} target="_blank" rel="noreferrer">Mở liên kết</a> : <span className="muted">Không cần liên kết ngoài</span>}
+          <div>
+            <HeaderMarqueeManager key={marqueeRefreshKey} />
+
+            <div className="card form-card" style={{ marginTop: 16 }}>
+              <div className="section-title-row">
+                <div>
+                  <p className="eyebrow">Liên kết điều hướng & hỗ trợ</p>
+                  <h2>Thông tin menu Hỗ trợ trên Header</h2>
                 </div>
-              ))}
+              </div>
+              <div className="support-admin-grid">
+                {supportLinks.map((item) => (
+                  <div key={item.label} className="support-admin-card">
+                    <strong>{item.label}</strong>
+                    <p>{item.value}</p>
+                    {item.href ? <a href={item.href} target="_blank" rel="noreferrer">Mở liên kết</a> : <span className="muted">Không cần liên kết ngoài</span>}
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
         ) : null}
@@ -1268,6 +1312,37 @@ export default function AdminPage() {
 
         {tab === "settings" ? (
           <div style={{ display: "grid", gap: 16, marginTop: 14 }}>
+            {/* Quick Shortcut to Top Running Marquee Manager */}
+            <div
+              className="card"
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                background: "linear-gradient(135deg, #FEF2F2 0%, #FFFFFF 100%)",
+                borderColor: "#FECACA",
+              }}
+            >
+              <div>
+                <strong style={{ color: "#DC2626", fontSize: 14 }}>
+                  ✦ Dòng chữ đỏ chạy ngay dưới thanh đầu trang (Giáo dục Tiểu học &amp; EduPlan AI)
+                </strong>
+                <p className="muted" style={{ margin: "2px 0 0" }}>
+                  Thêm, sửa, sắp xếp nội dung chữ chạy, đổi tông màu và tốc độ — lưu áp dụng tức khắc.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="button"
+                style={{ background: "#DC2626", fontWeight: 800, minHeight: 38 }}
+                onClick={() => setTab("support")}
+              >
+                Quản lý chữ chạy đầu trang &rarr;
+              </button>
+            </div>
+
             {/* Card 1: Quota & Features */}
             <div className="card form-card">
               <div className="section-title">
@@ -1367,6 +1442,23 @@ export default function AdminPage() {
                 </label>
               </div>
 
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, padding: "10px 14px", borderRadius: 10, background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                <div style={{ fontSize: 12, color: gatewaySyncStatus.ok === false ? "#b91c1c" : gatewaySyncStatus.ok ? "#047857" : "#475569" }}>
+                  {gatewaySyncStatus.busy
+                    ? "Đang đọc danh sách model trực tiếp từ CLI Gateway (/v1/models)..."
+                    : gatewaySyncStatus.message || `Đang hiển thị ${gatewayModels.length} model (đã tích hợp sẵn dòng Gemini Hydrogen & GPT-6.x). Bấm đồng bộ để lấy danh sách live từ CLI Gateway.`}
+                </div>
+                <button
+                  type="button"
+                  className="button secondary"
+                  style={{ minHeight: 36, padding: "0 12px", fontSize: 12, whiteSpace: "nowrap" }}
+                  disabled={gatewaySyncStatus.busy || !system.aiGateway.baseUrl || !system.aiGateway.apiKey}
+                  onClick={() => void syncGatewayModels()}
+                >
+                  {gatewaySyncStatus.busy ? "Đang đồng bộ..." : "🔄 Đồng bộ model từ CLI Gateway"}
+                </button>
+              </div>
+
               {/* Free Plan Models */}
               <div style={{ marginTop: 16, padding: "14px 16px", borderRadius: 10, background: "rgba(241,245,249,0.7)", border: "1px solid rgba(226,232,240,0.8)" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
@@ -1381,16 +1473,54 @@ export default function AdminPage() {
                       value={system.aiGateway.freeModel}
                       onChange={(e) => updateAiGateway({ freeModel: e.target.value })}
                     >
-                      <optgroup label="⚡ Antigravity Models">
-                        {GATEWAY_TEXT_MODELS.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="⚡ Antigravity / Hydrogen Models">
+                        {gatewayModels.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
-                      <optgroup label="🏢 OpenAI Models">
-                        {GATEWAY_TEXT_MODELS.filter((m) => m.provider === "OPENAI").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="🏢 OpenAI / Claude Hub Models">
+                        {gatewayModels.filter((m) => m.provider === "OPENAI").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
+                      {gatewayModels.some((m) => m.provider === "OTHER") ? (
+                        <optgroup label="🌐 Model khác từ Gateway">
+                          {gatewayModels.filter((m) => m.provider === "OTHER").map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} (LIVE)</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
+                      {!gatewayModels.some((m) => m.id === system.aiGateway.freeModel) && system.aiGateway.freeModel ? (
+                        <option value={system.aiGateway.freeModel}>{system.aiGateway.freeModel}</option>
+                      ) : null}
+                    </select>
+                  </label>
+
+                  <label>
+                    <span className="label">🛡️ Model dự phòng Gateway (Fallback khi 429/chậm)</span>
+                    <select
+                      className="select"
+                      value={system.aiGateway.freeFallbackModel || ""}
+                      onChange={(e) => updateAiGateway({ freeFallbackModel: e.target.value })}
+                    >
+                      <option value="">— Không dùng dự phòng nội bộ Gateway —</option>
+                      <optgroup label="⚡ Antigravity / Hydrogen Models">
+                        {gatewayModels.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="🏢 OpenAI / Claude Hub Models">
+                        {gatewayModels.filter((m) => m.provider === "OPENAI").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
+                        ))}
+                      </optgroup>
+                      {gatewayModels.some((m) => m.provider === "OTHER") ? (
+                        <optgroup label="🌐 Model khác từ Gateway">
+                          {gatewayModels.filter((m) => m.provider === "OTHER").map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} (LIVE)</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
                     </select>
                   </label>
 
@@ -1401,16 +1531,26 @@ export default function AdminPage() {
                       value={system.aiGateway.freeOcrModel}
                       onChange={(e) => updateAiGateway({ freeOcrModel: e.target.value })}
                     >
-                      <optgroup label="👁 Antigravity Vision">
-                        {GATEWAY_OCR_MODELS.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="👁 Antigravity / Hydrogen Vision">
+                        {gatewayModels.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
-                      <optgroup label="👁 OpenAI Vision">
-                        {GATEWAY_OCR_MODELS.filter((m) => m.provider === "OPENAI").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="👁 OpenAI / Hub Vision">
+                        {gatewayModels.filter((m) => m.provider === "OPENAI").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
+                      {gatewayModels.some((m) => m.provider === "OTHER") ? (
+                        <optgroup label="🌐 Model khác từ Gateway">
+                          {gatewayModels.filter((m) => m.provider === "OTHER").map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} (LIVE)</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
+                      {!gatewayModels.some((m) => m.id === system.aiGateway.freeOcrModel) && system.aiGateway.freeOcrModel ? (
+                        <option value={system.aiGateway.freeOcrModel}>{system.aiGateway.freeOcrModel}</option>
+                      ) : null}
                     </select>
                   </label>
                 </div>
@@ -1430,16 +1570,54 @@ export default function AdminPage() {
                       value={system.aiGateway.plusModel}
                       onChange={(e) => updateAiGateway({ plusModel: e.target.value })}
                     >
-                      <optgroup label="🏢 OpenAI Models (Khuyên dùng)">
-                        {GATEWAY_TEXT_MODELS.filter((m) => m.provider === "OPENAI").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="⚡ Antigravity / Hydrogen Models">
+                        {gatewayModels.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
-                      <optgroup label="⚡ Antigravity Models">
-                        {GATEWAY_TEXT_MODELS.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="🏢 OpenAI / Claude Hub Models">
+                        {gatewayModels.filter((m) => m.provider === "OPENAI").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
+                      {gatewayModels.some((m) => m.provider === "OTHER") ? (
+                        <optgroup label="🌐 Model khác từ Gateway">
+                          {gatewayModels.filter((m) => m.provider === "OTHER").map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} (LIVE)</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
+                      {!gatewayModels.some((m) => m.id === system.aiGateway.plusModel) && system.aiGateway.plusModel ? (
+                        <option value={system.aiGateway.plusModel}>{system.aiGateway.plusModel}</option>
+                      ) : null}
+                    </select>
+                  </label>
+
+                  <label>
+                    <span className="label">🛡️ Model dự phòng Gateway VIP (Fallback khi 429/chậm)</span>
+                    <select
+                      className="select"
+                      value={system.aiGateway.plusFallbackModel || ""}
+                      onChange={(e) => updateAiGateway({ plusFallbackModel: e.target.value })}
+                    >
+                      <option value="">— Không dùng dự phòng nội bộ Gateway —</option>
+                      <optgroup label="⚡ Antigravity / Hydrogen Models">
+                        {gatewayModels.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="🏢 OpenAI / Claude Hub Models">
+                        {gatewayModels.filter((m) => m.provider === "OPENAI").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
+                        ))}
+                      </optgroup>
+                      {gatewayModels.some((m) => m.provider === "OTHER") ? (
+                        <optgroup label="🌐 Model khác từ Gateway">
+                          {gatewayModels.filter((m) => m.provider === "OTHER").map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} (LIVE)</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
                     </select>
                   </label>
 
@@ -1450,22 +1628,36 @@ export default function AdminPage() {
                       value={system.aiGateway.plusOcrModel}
                       onChange={(e) => updateAiGateway({ plusOcrModel: e.target.value })}
                     >
-                      <optgroup label="👁 OpenAI Vision (Khuyên dùng)">
-                        {GATEWAY_OCR_MODELS.filter((m) => m.provider === "OPENAI").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="👁 Antigravity / Hydrogen Vision">
+                        {gatewayModels.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
-                      <optgroup label="👁 Antigravity Vision">
-                        {GATEWAY_OCR_MODELS.filter((m) => m.provider === "ANTIGRAVITY").map((m) => (
-                          <option key={m.id} value={m.id}>{m.name}</option>
+                      <optgroup label="👁 OpenAI / Hub Vision">
+                        {gatewayModels.filter((m) => m.provider === "OPENAI").map((m) => (
+                          <option key={m.id} value={m.id}>{m.name}{m.liveFromGateway ? " (LIVE)" : ""}</option>
                         ))}
                       </optgroup>
+                      {gatewayModels.some((m) => m.provider === "OTHER") ? (
+                        <optgroup label="🌐 Model khác từ Gateway">
+                          {gatewayModels.filter((m) => m.provider === "OTHER").map((m) => (
+                            <option key={m.id} value={m.id}>{m.name} (LIVE)</option>
+                          ))}
+                        </optgroup>
+                      ) : null}
+                      {!gatewayModels.some((m) => m.id === system.aiGateway.plusOcrModel) && system.aiGateway.plusOcrModel ? (
+                        <option value={system.aiGateway.plusOcrModel}>{system.aiGateway.plusOcrModel}</option>
+                      ) : null}
                     </select>
                   </label>
                 </div>
               </div>
 
-              <GatewayModelTester baseUrl={system.aiGateway.baseUrl} apiKey={system.aiGateway.apiKey} />
+              <GatewayModelTester
+                baseUrl={system.aiGateway.baseUrl}
+                apiKey={system.aiGateway.apiKey}
+                models={gatewayModels}
+              />
             </div>
 
             {/* Card 3: OpenAI Direct Configuration */}

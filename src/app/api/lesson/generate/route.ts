@@ -39,6 +39,7 @@ import { buildOpenAiOcrRequest } from "@/lib/openai-ocr-request";
 import { normalizeAiUsage, summarizeGenerationCalls, type GenerationCallMetric } from "@/lib/generation-telemetry";
 import {
   OPENAI_TRANSIENT_RETRIES,
+  fetchAiJsonContent,
   normalizeOpenAiError,
   normalizeOpenAiFetchError,
   waitForAiRetry as wait,
@@ -48,13 +49,25 @@ import {
   isNaturalSocialSubject,
   isVietnameseSubject,
 } from "@/lib/generation/subject-routing";
-import { attachSgkCropsToActivities } from "@/lib/generation/sgk-crop";
+import {
+  attachSgkCropsToLesson,
+  ensureLessonFitsFirestoreLimit,
+  hydrateSgkAssetsFromCatalog,
+} from "@/lib/generation/sgk-crop";
+import { loadTeacherGuideContextForLesson } from "@/lib/generation/teacher-guide-loader";
+import {
+  OPENAI_OCR_FALLBACK_MODEL,
+  OPENAI_OCR_MODEL,
+  runOpenAiOcr,
+} from "@/lib/generation/ocr";
+import type { LiveGenerationProgressCallback } from "@/lib/generation/live-progress";
 import {
   GENERATION_SAVE_RESERVE_MS,
   GenerationTimeoutError,
   abortSignalForRequest,
   canStartAiRepair,
   currentGenerationContext,
+  generationSoftTimeoutForPeriods,
   recordGenerationCall,
   remainingGenerationMs,
   withGenerationDeadline,
@@ -148,6 +161,7 @@ import type {
   LessonOutcomes,
   LessonPlan,
   PedagogyAudit,
+  PedagogyAuditFinding,
   PeriodPlan,
   UploadedAsset,
   MathLessonBlueprint,
@@ -185,6 +199,10 @@ import {
   buildSubjectSystemRole,
   buildSubjectPrompt,
   buildSubjectRepairPrompt,
+  buildGenericSubjectBlueprintPrompt,
+  buildGenericSubjectPeriodPrompt,
+  type GenericSubjectBlueprint,
+  type GenericSubjectPeriodBlueprint,
   buildMathBlueprintPrompt,
   buildMathPeriodPrompt,
   buildMathPeriodRepairPrompt,
@@ -228,8 +246,8 @@ type GenerateResponse = {
   };
 };
 
-const MIN_PERIOD_REPAIR_BUDGET_MS = Number(process.env.MIN_PERIOD_REPAIR_BUDGET_MS || 70000);
-const MIN_QUALITY_REPAIR_BUDGET_MS = Number(process.env.MIN_QUALITY_REPAIR_BUDGET_MS || 85000);
+const MIN_PERIOD_REPAIR_BUDGET_MS = Number(process.env.MIN_PERIOD_REPAIR_BUDGET_MS || 40000);
+const MIN_QUALITY_REPAIR_BUDGET_MS = Number(process.env.MIN_QUALITY_REPAIR_BUDGET_MS || 45000);
 const OPENAI_REQUEST_TIMEOUT_MS = Number(process.env.OPENAI_REQUEST_TIMEOUT_MS || 120000);
 const MIN_FALLBACK_BUDGET_MS = 25000;
 
@@ -237,16 +255,6 @@ function positiveEnvNumber(value: string | undefined, fallback: number, minimum:
   const parsed = Number(value);
   return Number.isFinite(parsed) && parsed >= minimum ? Math.floor(parsed) : fallback;
 }
-
-const OPENAI_OCR_BATCH_SIZE = Number(process.env.OPENAI_OCR_BATCH_SIZE || 3);
-const OPENAI_OCR_MODEL = (process.env.OPENAI_OCR_MODEL || "gpt-5.6-luna").trim();
-const OPENAI_OCR_FALLBACK_MODEL = (process.env.OPENAI_OCR_FALLBACK_MODEL || "gpt-4o-mini").trim();
-const OPENAI_OCR_REASONING_EFFORT = ["none", "minimal", "low", "medium", "high"]
-  .includes(String(process.env.OPENAI_OCR_REASONING_EFFORT))
-  ? String(process.env.OPENAI_OCR_REASONING_EFFORT)
-  : "none";
-const OPENAI_OCR_MAX_OUTPUT_TOKENS = positiveEnvNumber(process.env.OPENAI_OCR_MAX_OUTPUT_TOKENS, 12_000, 1_000);
-const OPENAI_OCR_REQUEST_TIMEOUT_MS = positiveEnvNumber(process.env.OPENAI_OCR_REQUEST_TIMEOUT_MS, 60_000, 10_000);
 
 function readOpenRouterTimeoutMs(stage: AiStageStrategy["stage"]) {
   return openRouterRequestTimeoutMs(stage);
@@ -267,363 +275,31 @@ type OpenAiMessage = OpenAiJsonMessage;
 type GenerateLessonOptions = {
   vietnameseSourceInventory?: VietnameseLessonBlueprint["sourceInventory"];
   naturalSocialSourceInventory?: NaturalSocialSourceInventory;
+  onProgress?: LiveGenerationProgressCallback;
 };
 
-async function fetchAiJsonContent(strategy: AiStageStrategy, messages: OpenAiMessage[]): Promise<AiGenerationResult> {
-  const attempts: AiStageStrategy[] = [strategy];
-  if (strategy.fallbackModel && strategy.fallbackProvider && (strategy.fallbackModel !== strategy.model || strategy.fallbackProvider !== strategy.provider)) {
-    attempts.push({
-      ...strategy,
-      provider: strategy.fallbackProvider,
-      model: strategy.fallbackModel,
-      reasoningEffort: strategy.fallbackReasoningEffort ?? strategy.reasoningEffort,
-      timeoutMs: strategy.fallbackTimeoutMs ?? strategy.timeoutMs,
-      maxOutputTokens: strategy.fallbackMaxOutputTokens ?? strategy.maxOutputTokens,
-    });
-  }
-  let primaryMessage = "AI không phản hồi.";
-  let lastMessage = primaryMessage;
-  for (let selectedIndex = 0; selectedIndex < attempts.length; selectedIndex += 1) {
-    const selected = attempts[selectedIndex];
-    const fallbackUsed = selectedIndex > 0;
-    const apiKey = selected.provider === "openrouter" ? process.env.OPENROUTER_API_KEY : process.env.OPENAI_API_KEY;
-    if (!apiKey) throw new Error(selected.provider === "openrouter" ? "Thiếu OPENROUTER_API_KEY trong file .env." : "Thiếu OPENAI_API_KEY trong file .env.");
-    const configuredRetries = selected.provider === "openrouter" ? readOpenRouterRetries() : OPENAI_TRANSIENT_RETRIES;
-    const configuredTimeoutMs = selected.provider === "openrouter" ? readOpenRouterTimeoutMs(selected.stage) : selected.timeoutMs || OPENAI_REQUEST_TIMEOUT_MS;
-    const remainingBeforeAttempt = remainingGenerationMs() - GENERATION_SAVE_RESERVE_MS;
-    if (remainingBeforeAttempt < (fallbackUsed ? MIN_FALLBACK_BUDGET_MS : 5000)) {
-      lastMessage = "Không còn đủ thời gian an toàn để gọi model AI tiếp theo.";
-      break;
-    }
-    const requestTimeoutMs = Math.max(1000, Math.min(configuredTimeoutMs, remainingBeforeAttempt));
-    const maxRetries = fallbackUsed || attempts.length > 1 ? 0 : configuredRetries;
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      const useResponsesApi = usesOpenAiResponsesApi(selected);
-      const requestBody = useResponsesApi
-        ? buildOpenAiResponsesJsonRequest(selected, messages)
-        : {
-            model: selected.model,
-            response_format: { type: "json_object" },
-            ...(selected.provider === "openrouter" ? {
-              max_tokens: openRouterMaxTokens(selected.stage),
-              provider: openRouterProviderPreferences(),
-            } : {}),
-            temperature: selected.temperature,
-            messages,
-          };
-      const controller = new AbortController();
-      let requestTimedOut = false;
-      const timeout = setTimeout(() => {
-        requestTimedOut = true;
-        controller.abort();
-      }, requestTimeoutMs);
-      const startedAt = Date.now();
-      try {
-        const headers: Record<string, string> = { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` };
-        if (selected.provider === "openrouter") {
-          if (process.env.OPENROUTER_APP_URL) headers["HTTP-Referer"] = process.env.OPENROUTER_APP_URL;
-          headers["X-Title"] = process.env.OPENROUTER_APP_NAME || "EduPlan AI";
-        }
-        const endpoint = selected.provider === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : useResponsesApi ? "https://api.openai.com/v1/responses" : "https://api.openai.com/v1/chat/completions";
-        const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(requestBody), signal: abortSignalForRequest(controller) });
-        if (response.ok) {
-          const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: Record<string, unknown> };
-          const content = useResponsesApi ? extractOpenAiResponsesText(data) : data.choices?.[0]?.message?.content || "";
-          if (content) {
-            try {
-              extractAiJsonValue<unknown>(content);
-              recordGenerationCall({ scope: selected.stage, provider: selected.provider, model: selected.model, fallbackUsed, outcome: "success", elapsedMs: Date.now() - startedAt, ...normalizeAiUsage(data) });
-              if (fallbackUsed) currentGenerationContext()?.fallbackModels.add(selected.model);
-              console.info("[EduPlan AI] AI stage completed", { requestId: currentGenerationContext()?.requestId, stage: selected.stage, provider: selected.provider, model: selected.model, fallbackUsed, elapsedMs: Date.now() - startedAt });
-              return { content, model: selected.model, provider: selected.provider, fallbackUsed };
-            } catch (parseError) {
-              recordGenerationCall({ scope: selected.stage, provider: selected.provider, model: selected.model, fallbackUsed, outcome: "invalid_output", elapsedMs: Date.now() - startedAt, ...normalizeAiUsage(data) });
-              lastMessage = parseError instanceof Error ? parseError.message : "AI trả về JSON không hợp lệ.";
-              console.warn("[EduPlan AI] Invalid AI JSON triggers fallback", { requestId: currentGenerationContext()?.requestId, stage: selected.stage, model: selected.model, contentLength: content.length });
-              break;
-            }
-          }
-          recordGenerationCall({ scope: selected.stage, provider: selected.provider, model: selected.model, fallbackUsed, outcome: "invalid_output", elapsedMs: Date.now() - startedAt, ...normalizeAiUsage(data) });
-          lastMessage = useResponsesApi
-            ? describeOpenAiResponsesEmptyOutput(data, selected.maxOutputTokens)
-            : "AI không trả về nội dung giáo án.";
-          console.warn("[EduPlan AI] Empty AI response triggers fallback", {
-            requestId: currentGenerationContext()?.requestId,
-            stage: selected.stage,
-            model: selected.model,
-            maxOutputTokens: selected.maxOutputTokens,
-            ...(useResponsesApi ? inspectOpenAiResponsesOutput(data) : {}),
-          });
-          break;
-        }
-        const text = await response.text();
-        recordGenerationCall({ scope: selected.stage, provider: selected.provider, model: selected.model, fallbackUsed, outcome: "http_error", elapsedMs: Date.now() - startedAt, httpStatus: response.status, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-        lastMessage = normalizeOpenAiError(text, response.status);
-        const retryable = selected.provider === "openrouter"
-          ? isOpenRouterTransientStatus(response.status)
-          : response.status === 429 || response.status >= 500;
-        if (retryable && attempt < maxRetries && remainingGenerationMs() > requestTimeoutMs + GENERATION_SAVE_RESERVE_MS) {
-          await wait(900 * (attempt + 1));
-          continue;
-        }
-        break;
-      } catch (error) {
-        const generationTimedOut = Boolean(currentGenerationContext()?.controller.signal.aborted);
-        recordGenerationCall({ scope: selected.stage, provider: selected.provider, model: selected.model, fallbackUsed, outcome: requestTimedOut || generationTimedOut ? "timeout" : "network_error", elapsedMs: Date.now() - startedAt, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-        if (generationTimedOut) throw new GenerationTimeoutError();
-        lastMessage = normalizeOpenAiFetchError(error, selected.model, requestTimeoutMs);
-        const retryable = selected.provider !== "openrouter" || isOpenRouterTransientError(error);
-        if (retryable && attempt < maxRetries && remainingGenerationMs() > requestTimeoutMs + GENERATION_SAVE_RESERVE_MS) {
-          await wait(900 * (attempt + 1));
-          continue;
-        }
-      } finally {
-        clearTimeout(timeout);
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const results = new Array<R>(items.length);
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (true) {
+        const currentIndex = nextIndex;
+        nextIndex += 1;
+        if (currentIndex >= items.length) break;
+        results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
       }
-    }
-    if (selectedIndex === 0) primaryMessage = lastMessage;
-    console.warn("[EduPlan AI] AI stage fallback", { requestId: currentGenerationContext()?.requestId, stage: strategy.stage, failedModel: selected.model, message: lastMessage, remainingMs: remainingGenerationMs() });
-  }
-  if (attempts.length > 1 && primaryMessage !== lastMessage) {
-    throw new Error(`Model chính: ${primaryMessage}; model dự phòng: ${lastMessage}`);
-  }
-  throw new Error(lastMessage);
+    }),
+  );
+  return results;
 }
-
-function chunkAssets(assets: UploadedAsset[], size: number) {
-  const chunks: UploadedAsset[][] = [];
-  for (let index = 0; index < assets.length; index += size) {
-    chunks.push(assets.slice(index, index + size));
-  }
-  return chunks;
-}
-
-function imageLabel(asset: UploadedAsset, index: number) {
-  return asset.name || `ảnh ${index + 1}`;
-}
-
-function sequenceFromFileName(name?: string) {
-  const baseName = (name || "").replace(/\.[^.]+$/, "");
-  const exactNumber = baseName.match(/^\s*0*(\d+)\s*$/);
-  if (exactNumber) return Number(exactNumber[1]);
-
-  const labeledNumber = baseName.match(/(?:^|[\s._-])(?:trang|page|p|sgk|anh|ảnh)?\s*0*(\d+)(?=$|[\s._-])/i);
-  return labeledNumber ? Number(labeledNumber[1]) : null;
-}
-
-function sortAssetsByFileSequence(assets: UploadedAsset[]) {
-  return assets
-    .map((asset, uploadIndex) => ({
-      asset,
-      uploadIndex,
-      order: typeof asset.order === "number" && Number.isFinite(asset.order) ? asset.order : null,
-      sequence: sequenceFromFileName(asset.name),
-    }))
-    .sort((a, b) => {
-      if (a.order !== null && b.order !== null && a.order !== b.order) return a.order - b.order;
-      if (a.order !== null && b.order === null) return -1;
-      if (a.order === null && b.order !== null) return 1;
-      if (a.sequence !== null && b.sequence !== null && a.sequence !== b.sequence) return a.sequence - b.sequence;
-      if (a.sequence !== null && b.sequence === null) return -1;
-      if (a.sequence === null && b.sequence !== null) return 1;
-      return a.uploadIndex - b.uploadIndex;
-    })
-    .map((item) => item.asset);
-}
-
-async function ocrImagesWithOpenAi(assets: UploadedAsset[], apiKey: string, batchLabel: string) {
-  const imageDataUrls = assets.flatMap((asset) => asset.dataUrl && parseDataUrl(asset.dataUrl) ? [asset.dataUrl] : []);
-  if (!imageDataUrls.length) return { text: "", model: OPENAI_OCR_MODEL, fallbackUsed: false };
-
-  const models = [OPENAI_OCR_MODEL];
-  if (OPENAI_OCR_FALLBACK_MODEL && OPENAI_OCR_FALLBACK_MODEL !== OPENAI_OCR_MODEL) models.push(OPENAI_OCR_FALLBACK_MODEL);
-  let primaryMessage = "OpenAI OCR không phản hồi.";
-  let lastMessage = primaryMessage;
-
-  for (const [modelIndex, model] of models.entries()) {
-    const fallbackUsed = modelIndex > 0;
-    const { useResponsesApi, body } = buildOpenAiOcrRequest({
-      model,
-      imageDataUrls,
-      reasoningEffort: model === OPENAI_OCR_MODEL ? OPENAI_OCR_REASONING_EFFORT : "none",
-      maxOutputTokens: OPENAI_OCR_MAX_OUTPUT_TOKENS,
-    });
-    const maxRetries = models.length > 1 ? 0 : OPENAI_TRANSIENT_RETRIES;
-
-    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-      const remainingForOcr = remainingGenerationMs() - GENERATION_SAVE_RESERVE_MS;
-      if (remainingForOcr < (fallbackUsed ? 10_000 : 5_000)) throw new GenerationTimeoutError();
-      const requestTimeoutMs = Math.max(1_000, Math.min(OPENAI_OCR_REQUEST_TIMEOUT_MS, remainingForOcr));
-      const controller = new AbortController();
-      let requestTimedOut = false;
-      const timeout = setTimeout(() => {
-        requestTimedOut = true;
-        controller.abort();
-      }, requestTimeoutMs);
-      const startedAt = Date.now();
-
-      try {
-        const response = await fetch(
-          useResponsesApi ? "https://api.openai.com/v1/responses" : "https://api.openai.com/v1/chat/completions",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-            body: JSON.stringify(body),
-            signal: abortSignalForRequest(controller),
-          },
-        );
-
-        if (response.ok) {
-          const data = await response.json();
-          const text = useResponsesApi
-            ? extractOpenAiResponsesText(data).trim()
-            : (data.choices?.[0]?.message?.content || "").trim();
-          if (text.length >= 20) {
-            recordGenerationCall({ scope: "ocr", provider: "openai", model, fallbackUsed, outcome: "success", elapsedMs: Date.now() - startedAt, ...normalizeAiUsage(data) });
-            console.info("[EduPlan AI] OCR model completed", { model, fallbackUsed, batchLabel, textLength: text.length });
-            return { text, model, fallbackUsed };
-          }
-          recordGenerationCall({ scope: "ocr", provider: "openai", model, fallbackUsed, outcome: "invalid_output", elapsedMs: Date.now() - startedAt, ...normalizeAiUsage(data) });
-          lastMessage = `OpenAI OCR chưa đọc đủ nội dung ở ${batchLabel}. Hãy thử ảnh rõ hơn hoặc crop sát vùng SGK.`;
-          break;
-        }
-
-        recordGenerationCall({ scope: "ocr", provider: "openai", model, fallbackUsed, outcome: "http_error", elapsedMs: Date.now() - startedAt, httpStatus: response.status, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-        lastMessage = normalizeOpenAiError(await response.text(), response.status);
-        if ((response.status === 429 || response.status >= 500) && attempt < maxRetries) {
-          await wait(700 * (attempt + 1));
-          continue;
-        }
-        break;
-      } catch (error) {
-        const generationTimedOut = Boolean(currentGenerationContext()?.controller.signal.aborted);
-        recordGenerationCall({ scope: "ocr", provider: "openai", model, fallbackUsed, outcome: requestTimedOut || generationTimedOut ? "timeout" : "network_error", elapsedMs: Date.now() - startedAt, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-        if (generationTimedOut) throw new GenerationTimeoutError();
-        lastMessage = normalizeOpenAiFetchError(error, model, requestTimeoutMs);
-        if (attempt < maxRetries) {
-          await wait(700 * (attempt + 1));
-          continue;
-        }
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
-
-    if (modelIndex === 0) primaryMessage = lastMessage;
-    if (modelIndex < models.length - 1) {
-      console.warn("[EduPlan AI] OCR model fallback", { failedModel: model, fallbackModel: models[modelIndex + 1], batchLabel, message: lastMessage });
-    }
-  }
-
-  throw new Error(models.length > 1 ? `OCR chính: ${primaryMessage}; OCR dự phòng: ${lastMessage}` : lastMessage);
-}
-
-async function runOpenAiOcr(input: LessonInput) {
-  const assets = sortAssetsByFileSequence(input.uploadedAssets.filter((asset) => asset.dataUrl && parseDataUrl(asset.dataUrl)));
-  if (!assets.length) return { text: "", sourceHashes: [] as string[], cacheHitCount: 0, cacheMissCount: 0 };
-
-  const sourceHashes = assets.map(hashUploadedAsset).filter(Boolean);
-  const cacheEnabled = process.env.LESSON_SOURCE_CACHE_ENABLED !== "false";
-
-  if (cacheEnabled) {
-    const cachedOrGeneratedParts = new Array<string>(assets.length).fill("");
-    const missingAssets: Array<{ asset: UploadedAsset; index: number; hash: string }> = [];
-    let cacheHitCount = 0;
-
-    for (const [index, asset] of assets.entries()) {
-      const hash = hashUploadedAsset(asset);
-      let cachedText: string | null = null;
-      if (hash) {
-        try {
-          cachedText = await readCachedOcrText(hash);
-        } catch (cacheError) {
-          console.warn("[EduPlan AI] OCR cache read skipped", { assetName: asset.name, message: cacheError instanceof Error ? cacheError.message : "Unknown cache error" });
-        }
-      }
-      if (cachedText) {
-        cachedOrGeneratedParts[index] = cachedText;
-        cacheHitCount += 1;
-      } else {
-        missingAssets.push({ asset, index, hash });
-      }
-    }
-
-    if (missingAssets.length) {
-      const apiKey = process.env.OPENAI_API_KEY;
-      if (!apiKey) throw new Error("Thiếu OPENAI_API_KEY trong file .env.");
-      console.info("[EduPlan AI] OCR OpenAI started for cache misses", {
-        model: OPENAI_OCR_MODEL,
-        imageCount: assets.length,
-        cacheHitCount,
-        cacheMissCount: missingAssets.length,
-        order: assets.map((asset, index) => ({ index: index + 1, name: asset.name, order: asset.order, sequence: sequenceFromFileName(asset.name) })),
-      });
-      for (const { asset, index } of missingAssets) {
-        const singleLabel = `ảnh ${index + 1}/${assets.length}: ${imageLabel(asset, index)}`;
-        const result = await ocrImagesWithOpenAi([asset], apiKey, singleLabel);
-        cachedOrGeneratedParts[index] = result.text;
-        try {
-          await saveCachedOcrText(asset, result.text, result.model);
-        } catch (cacheError) {
-          console.warn("[EduPlan AI] OCR cache write skipped", { assetName: asset.name, message: cacheError instanceof Error ? cacheError.message : "Unknown cache error" });
-        }
-      }
-    } else {
-      console.info("[EduPlan AI] OCR cache hit for all uploaded assets", { imageCount: assets.length, cacheHitCount });
-    }
-
-    const cachedText = cachedOrGeneratedParts.filter(Boolean).join("\n\n--- HẾT ẢNH ---\n\n").trim();
-    if (cachedText.length < 40) {
-      throw new Error("OpenAI OCR không đọc được đủ nội dung từ ảnh. Hãy thử ảnh rõ hơn, ít nhiễu hơn hoặc crop sát vùng SGK.");
-    }
-    console.info("[EduPlan AI] OCR completed with cache layer", { model: OPENAI_OCR_MODEL, textLength: cachedText.length, cacheHitCount, cacheMissCount: missingAssets.length });
-    return { text: cachedText, sourceHashes, cacheHitCount, cacheMissCount: missingAssets.length };
-  }
-
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error("Thiếu OPENAI_API_KEY trong file .env.");
-
-  const batches = chunkAssets(assets, OPENAI_OCR_BATCH_SIZE);
-  const ocrParts: string[] = [];
-  console.info("[EduPlan AI] OCR OpenAI started", {
-    model: OPENAI_OCR_MODEL,
-    imageCount: assets.length,
-    batchCount: batches.length,
-    order: assets.map((asset, index) => ({ index: index + 1, name: asset.name, order: asset.order, sequence: sequenceFromFileName(asset.name) })),
-  });
-
-  for (const [batchIndex, batch] of batches.entries()) {
-    const batchLabel = `batch ${batchIndex + 1}/${batches.length}`;
-    try {
-      console.info("[EduPlan AI] OCR OpenAI batch started", { model: OPENAI_OCR_MODEL, imageCount: batch.length, batchLabel });
-      ocrParts.push((await ocrImagesWithOpenAi(batch, apiKey, batchLabel)).text);
-    } catch (error) {
-      if (batch.length > 1) {
-        console.warn("[EduPlan AI] OCR OpenAI batch failed; retrying as single images", { batchLabel, imageCount: batch.length });
-        for (const [imageIndex, asset] of batch.entries()) {
-          const singleLabel = `${batchLabel} / ${imageLabel(asset, imageIndex)}`;
-          try {
-            ocrParts.push((await ocrImagesWithOpenAi([asset], apiKey, singleLabel)).text);
-          } catch (singleError) {
-            const message = singleError instanceof Error ? singleError.message : "OpenAI OCR thất bại với một ảnh.";
-            throw new Error(`${message} Ảnh nghi ngờ: ${imageLabel(asset, imageIndex)}.`);
-          }
-        }
-        continue;
-      }
-      throw error;
-    }
-  }
-
-  const text = ocrParts.filter(Boolean).join("\n\n--- HẾT BATCH ẢNH ---\n\n").trim();
-  if (text.length < 40) {
-    throw new Error("OpenAI OCR không đọc được đủ nội dung từ ảnh. Hãy thử ảnh rõ hơn, ít nhiễu hơn hoặc crop sát vùng SGK.");
-  }
-
-  console.info("[EduPlan AI] OCR OpenAI completed", { model: OPENAI_OCR_MODEL, textLength: text.length, batchCount: batches.length });
-  return { text, sourceHashes, cacheHitCount: 0, cacheMissCount: assets.length };
-}
-
 
 function promptOcrContext(ocrText: string, maxLength = 15000) {
   const text = (ocrText || "").trim();
@@ -829,19 +505,65 @@ function buildMathLessonFromChunks(input: LessonInput, blueprint: MathLessonBlue
   }, model);
 }
 
-async function generateMathLessonChunkedWithModel(input: LessonInput, ocrText: string, strategy: PlanModelStrategy) {
+async function generateMathLessonChunkedWithModel(
+  input: LessonInput,
+  ocrText: string,
+  strategy: PlanModelStrategy,
+  onProgress?: LiveGenerationProgressCallback,
+) {
+  onProgress?.({
+    stage: "blueprint",
+    percent: 32,
+    label: "Thiết kế tiến trình Toán CV 2345",
+    detail: `Đang phân tích mạch bài ${input.lessonTitle} và lập khung ${input.periods} tiết × ${input.duration || 35} phút...`,
+    totalPeriods: input.periods,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
   const blueprint = await generateMathBlueprintWithModel(input, ocrText, strategy.blueprint);
   const periods = blueprint.periods || [];
-  let chunks: MathPeriodChunk[] = [];
-  let previousHandoff: MathPeriodChunk["handoff"] | null = null;
-  for (const period of periods) {
-    const chunk = await generateMathPeriodWithModel(input, ocrText, strategy.detail, blueprint, period, previousHandoff);
-    chunks.push(chunk);
-    previousHandoff = chunk.handoff || null;
-  }
+  let completedMathPeriods = 0;
+  onProgress?.({
+    stage: "draft",
+    percent: 44,
+    label: `Soạn song song kịch bản Toán (${periods.length} tiết)`,
+    detail: `Đang dựng bảng 2 cột GV–HS, bài tập chuẩn SGK và công thức Toán cho ${periods.length} tiết...`,
+    periodNumber: 1,
+    totalPeriods: periods.length,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
+  let chunks: MathPeriodChunk[] = await runWithConcurrency(periods, 4, async (period, i) => {
+    const periodNumber = Number(period.periodNumber || i + 1);
+    const chunk = await generateMathPeriodWithModel(input, ocrText, strategy.detail, blueprint, period, null);
+    completedMathPeriods += 1;
+    const pct = Math.min(74, 44 + Math.round((completedMathPeriods / Math.max(1, periods.length)) * 30));
+    onProgress?.({
+      stage: "draft",
+      percent: pct,
+      label: `Đã hoàn thiện Toán — Tiết ${completedMathPeriods}/${periods.length}`,
+      detail: `Vừa xong kịch bản chi tiết Tiết ${periodNumber}: ${period.focus || input.lessonTitle}`,
+      periodNumber,
+      totalPeriods: periods.length,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
+    return chunk;
+  });
+  chunks.sort((a, b) => Number(a.periodNumber) - Number(b.periodNumber));
   let repairApplied = false;
 
-  if (strategy.plan !== "free" && canStartAiRepair("math-period-repair", MIN_PERIOD_REPAIR_BUDGET_MS, { periodCount: chunks.length })) {
+  const mathIssueCount = chunks.reduce((total, chunk) => total + mathPeriodIssues(chunk).length, 0);
+  if (mathIssueCount > 0 && canStartAiRepair("math-period-repair", MIN_PERIOD_REPAIR_BUDGET_MS, { periodCount: chunks.length })) {
+    onProgress?.({
+      stage: "repair",
+      percent: 78,
+      label: "Hậu kiểm & tối ưu từng tiết Toán",
+      detail: `Phát hiện ${mathIssueCount} điểm cần chuẩn hóa — AI đang tự động hoàn thiện...`,
+      issueCount: mathIssueCount,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
     const repaired = await Promise.all(chunks.map(async (chunk) => {
       const issues = mathPeriodIssues(chunk);
       if (!issues.length) return { chunk, repaired: false };
@@ -855,9 +577,8 @@ async function generateMathLessonChunkedWithModel(input: LessonInput, ocrText: s
     }));
     chunks = repaired.map((item) => item.chunk);
     repairApplied = repaired.some((item) => item.repaired);
-  } else {
-    const issueCount = chunks.reduce((total, chunk) => total + mathPeriodIssues(chunk).length, 0);
-    if (issueCount) console.info("[EduPlan AI] Math repair deferred to audit", { plan: strategy.plan, issueCount, reason: strategy.plan === "free" ? "free-plan" : "time-budget" });
+  } else if (mathIssueCount > 0) {
+    console.info("[EduPlan AI] Math repair deferred to audit", { plan: strategy.plan, issueCount: mathIssueCount, reason: "time-budget" });
   }
 
   const lesson = buildMathLessonFromChunks(input, blueprint, chunks, strategy.detail.model);
@@ -1478,7 +1199,17 @@ async function generateNaturalSocialLessonChunkedWithModel(
   ocrText: string,
   strategy: PlanModelStrategy,
   sourceInventoryOverride?: NaturalSocialSourceInventory,
+  onProgress?: LiveGenerationProgressCallback,
 ) {
+  onProgress?.({
+    stage: "blueprint",
+    percent: 32,
+    label: "Thiết kế tiến trình TN&XH CV 2345",
+    detail: `Đang phân loại mạch khám phá cho ${input.lessonTitle} (${input.periods} tiết × ${input.duration || 35} phút)...`,
+    totalPeriods: input.periods,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
   const classification = classifyNaturalSocialLesson(input, ocrText);
   const generatedBlueprint = await generateNaturalSocialBlueprintWithModel(input, ocrText, strategy.blueprint, classification, sourceInventoryOverride);
   const mergedSourceInventory = mergeNaturalSocialSourceInventories(sourceInventoryOverride, generatedBlueprint.sourceInventory);
@@ -1490,16 +1221,51 @@ async function generateNaturalSocialLessonChunkedWithModel(
       }
     : generatedBlueprint;
   const periods = blueprint.periods || [];
-  let chunks: NaturalSocialPeriodChunk[] = [];
-  let previousHandoff: NaturalSocialPeriodChunk["handoff"] | null = null;
-  for (const period of periods) {
-    const chunk = await generateNaturalSocialPeriodWithModel(input, ocrText, strategy.detail, blueprint, period, previousHandoff);
-    chunks.push(chunk);
-    previousHandoff = chunk.handoff || null;
-  }
+  let completedNsxhPeriods = 0;
+  onProgress?.({
+    stage: "draft",
+    percent: 44,
+    label: `Soạn song song kịch bản TN&XH (${periods.length} tiết)`,
+    detail: `Đang soạn hoạt động quan sát, khám phá và thực hành bảng 2 cột GV–HS cho ${periods.length} tiết...`,
+    periodNumber: 1,
+    totalPeriods: periods.length,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
+  let chunks: NaturalSocialPeriodChunk[] = await runWithConcurrency(periods, 4, async (period, i) => {
+    const periodNumber = Number(period.periodNumber || i + 1);
+    const chunk = await generateNaturalSocialPeriodWithModel(input, ocrText, strategy.detail, blueprint, period, null);
+    completedNsxhPeriods += 1;
+    const pct = Math.min(74, 44 + Math.round((completedNsxhPeriods / Math.max(1, periods.length)) * 30));
+    onProgress?.({
+      stage: "draft",
+      percent: pct,
+      label: `Đã hoàn thiện TN&XH — Tiết ${completedNsxhPeriods}/${periods.length}`,
+      detail: `Vừa xong kịch bản chi tiết Tiết ${periodNumber}: ${period.focus || input.lessonTitle}`,
+      periodNumber,
+      totalPeriods: periods.length,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
+    return chunk;
+  });
+  chunks.sort((a, b) => Number(a.periodNumber) - Number(b.periodNumber));
   let repairApplied = false;
 
-  if (strategy.plan !== "free" && canStartAiRepair("natural-social-period-repair", MIN_PERIOD_REPAIR_BUDGET_MS, { periodCount: chunks.length })) {
+  const nsxhIssueCount = chunks.reduce((total, chunk, index) => {
+    const period = periods[index] || naturalSocialPeriodBlueprintFor(blueprint, Number(chunk.periodNumber || index + 1)) || {};
+    return total + naturalSocialPeriodIssues(chunk, period, input).length;
+  }, 0);
+  if (nsxhIssueCount > 0 && canStartAiRepair("natural-social-period-repair", MIN_PERIOD_REPAIR_BUDGET_MS, { periodCount: chunks.length })) {
+    onProgress?.({
+      stage: "repair",
+      percent: 78,
+      label: "Hậu kiểm & tối ưu từng tiết TN&XH",
+      detail: `Phát hiện ${nsxhIssueCount} điểm cần hoàn thiện — AI đang tự động sửa cục bộ...`,
+      issueCount: nsxhIssueCount,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
     const repaired = await Promise.all(chunks.map(async (chunk, index) => {
       const period = periods[index] || naturalSocialPeriodBlueprintFor(blueprint, Number(chunk.periodNumber || index + 1)) || {};
       const issues = naturalSocialPeriodIssues(chunk, period, input);
@@ -1514,12 +1280,8 @@ async function generateNaturalSocialLessonChunkedWithModel(
     }));
     chunks = repaired.map((item) => item.chunk);
     repairApplied = repaired.some((item) => item.repaired);
-  } else {
-    const issueCount = chunks.reduce((total, chunk, index) => {
-      const period = periods[index] || naturalSocialPeriodBlueprintFor(blueprint, Number(chunk.periodNumber || index + 1)) || {};
-      return total + naturalSocialPeriodIssues(chunk, period, input).length;
-    }, 0);
-    if (issueCount) console.info("[EduPlan AI] Natural-social repair deferred to audit", { plan: strategy.plan, issueCount, lessonType: classification.primaryType, reason: strategy.plan === "free" ? "free-plan" : "time-budget" });
+  } else if (nsxhIssueCount > 0) {
+    console.info("[EduPlan AI] Natural-social repair deferred to audit", { plan: strategy.plan, issueCount: nsxhIssueCount, lessonType: classification.primaryType, reason: "time-budget" });
   }
 
   const lesson = buildNaturalSocialLessonFromChunks(input, blueprint, chunks, strategy.detail.model);
@@ -1937,23 +1699,68 @@ async function generateVietnameseLessonChunkedWithModel(
   ocrText: string,
   strategy: PlanModelStrategy,
   cachedSourceInventory?: VietnameseLessonBlueprint["sourceInventory"],
+  onProgress?: LiveGenerationProgressCallback,
 ) {
   const sourceAwareText = buildVietnameseSourceInventoryPromptContext(ocrText, cachedSourceInventory);
   const classification = classifyVietnameseLesson(input, sourceAwareText);
+  onProgress?.({
+    stage: "blueprint",
+    percent: 32,
+    label: "Phân loại mạch bài & khung Tiếng Việt",
+    detail: `Nhận diện dạng bài chuẩn cho ${input.lessonTitle} — đang lập tiến trình ${input.periods} tiết × ${input.duration || 35} phút...`,
+    totalPeriods: input.periods,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
   const blueprint = await generateVietnameseBlueprintWithModel(input, sourceAwareText, strategy.blueprint, classification);
   blueprint.sourceInventory = mergeVietnameseSourceInventories(cachedSourceInventory, blueprint.sourceInventory);
   blueprint.continuityPlan = buildVietnameseContinuityPlan(blueprint.sourceInventory, input.periods, blueprint.continuityPlan);
   const periods = blueprint.periods || [];
-  let chunks: VietnamesePeriodChunk[] = [];
-  let previousHandoff: VietnamesePeriodChunk["handoff"] | null = null;
-  for (const period of periods) {
-    const chunk = await generateVietnamesePeriodWithModel(input, sourceAwareText, strategy.detail, blueprint, period, previousHandoff);
-    chunks.push(chunk);
-    previousHandoff = chunk.handoff || null;
-  }
+  let completedTvPeriods = 0;
+  onProgress?.({
+    stage: "draft",
+    percent: 44,
+    label: `Soạn song song kịch bản Tiếng Việt (${periods.length} tiết)`,
+    detail: `Đang soạn lời dẫn GV, thao tác HS, sản phẩm & đánh giá bám sát SGK cho ${periods.length} tiết...`,
+    periodNumber: 1,
+    totalPeriods: periods.length,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
+  let chunks: VietnamesePeriodChunk[] = await runWithConcurrency(periods, 4, async (period, i) => {
+    const periodNumber = Number(period.periodNumber || i + 1);
+    const chunk = await generateVietnamesePeriodWithModel(input, sourceAwareText, strategy.detail, blueprint, period, null);
+    completedTvPeriods += 1;
+    const pct = Math.min(74, 44 + Math.round((completedTvPeriods / Math.max(1, periods.length)) * 30));
+    onProgress?.({
+      stage: "draft",
+      percent: pct,
+      label: `Đã hoàn thiện Tiếng Việt — Tiết ${completedTvPeriods}/${periods.length}`,
+      detail: `Vừa xong kịch bản chi tiết Tiết ${periodNumber}: ${period.focus || input.lessonTitle}`,
+      periodNumber,
+      totalPeriods: periods.length,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
+    return chunk;
+  });
+  chunks.sort((a, b) => Number(a.periodNumber) - Number(b.periodNumber));
   let repairApplied = false;
 
-  if (strategy.plan !== "free" && canStartAiRepair("vietnamese-period-repair", MIN_PERIOD_REPAIR_BUDGET_MS, { periodCount: chunks.length })) {
+  const tvIssueCount = chunks.reduce((total, chunk, index) => {
+    const period = periods[index] || vietnamesePeriodBlueprintFor(blueprint, Number(chunk.periodNumber || index + 1)) || {};
+    return total + vietnamesePeriodIssues(chunk, period, input).length;
+  }, 0);
+  if (tvIssueCount > 0 && canStartAiRepair("vietnamese-period-repair", MIN_PERIOD_REPAIR_BUDGET_MS, { periodCount: chunks.length })) {
+    onProgress?.({
+      stage: "repair",
+      percent: 78,
+      label: "Hậu kiểm & tối ưu từng tiết Tiếng Việt",
+      detail: `Phát hiện ${tvIssueCount} điểm cần hoàn thiện — AI đang tự động sửa cục bộ...`,
+      issueCount: tvIssueCount,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
     const repaired = await Promise.all(chunks.map(async (chunk, index) => {
       const period = periods[index] || vietnamesePeriodBlueprintFor(blueprint, Number(chunk.periodNumber || index + 1)) || {};
       const issues = vietnamesePeriodIssues(chunk, period, input);
@@ -1968,37 +1775,11 @@ async function generateVietnameseLessonChunkedWithModel(
     }));
     chunks = repaired.map((item) => item.chunk);
     repairApplied = repaired.some((item) => item.repaired);
-  } else {
-    const issueCount = chunks.reduce((total, chunk, index) => {
-      const period = periods[index] || vietnamesePeriodBlueprintFor(blueprint, Number(chunk.periodNumber || index + 1)) || {};
-      return total + vietnamesePeriodIssues(chunk, period, input).length;
-    }, 0);
-    if (issueCount) console.info("[EduPlan AI] Vietnamese repair deferred to audit", { plan: strategy.plan, issueCount, lessonType: classification.primaryType, reason: strategy.plan === "free" ? "free-plan" : "time-budget" });
+  } else if (tvIssueCount > 0) {
+    console.info("[EduPlan AI] Vietnamese repair deferred to audit", { plan: strategy.plan, issueCount: tvIssueCount, lessonType: classification.primaryType, reason: "time-budget" });
   }
 
   const lesson = buildVietnameseLessonFromChunks(input, blueprint, chunks, strategy.detail.model);
-
-  const hasSgkImages = (input.uploadedAssets || []).some(
-    (a) => a.type === "image" && a.dataUrl && a.dataUrl.startsWith("data:image/"),
-  );
-  if (hasSgkImages) {
-    const gradeNum = parseInt(String(input.grade || "").replace(/\D/g, ""), 10) || 1;
-    lesson.activities = await attachSgkCropsToActivities(lesson.activities, input.uploadedAssets, {
-      subject: input.subject,
-      grade: gradeNum,
-      lessonType: classification.primaryType,
-    });
-    if (lesson.periodPlans) {
-      for (const p of lesson.periodPlans) {
-        p.activities = await attachSgkCropsToActivities(p.activities, input.uploadedAssets, {
-          subject: input.subject,
-          grade: gradeNum,
-          lessonType: (p as { lessonType?: string }).lessonType || classification.primaryType,
-          periodNumber: p.periodNumber,
-        });
-      }
-    }
-  }
 
   if (hasStructuralIssues(lesson, input) || isMissingPeriods(lesson, input.periods)) {
     throw new Error("Giáo án Tiếng Việt chunked chưa đủ cấu trúc sau khi ghép. Vui lòng bấm tạo lại hoặc giảm số tiết/ảnh.");
@@ -2905,7 +2686,43 @@ function normalizeLesson(input: LessonInput, lesson: LessonPlan, model: string):
   return ensureLessonDigitalCompetencies(input, subjectNormalizedLesson);
 }
 
+function subjectIssueToRepairFinding(rawIssue: string, periodNumber?: number): PedagogyAuditFinding {
+  const codeMatch = rawIssue.match(/^([A-Z]{2,8}(?:-[A-Z0-9]+){1,4})\b/);
+  const code = codeMatch?.[1] || "SUBJECT-PEDAGOGY-01";
+  return {
+    code,
+    severity: "error",
+    autoFixable: true,
+    ...(typeof periodNumber === "number" ? { periodNumber } : {}),
+    message: rawIssue,
+  };
+}
+
 function lessonQualityFindings(lesson: LessonPlan, input: LessonInput) {
+  const subjectIssues = subjectPedagogyIssues(lesson, input).map((issue) => {
+    const periodMatch = issue.match(/^Tiết\s+(\d+)\s*[:\s]/i);
+    return subjectIssueToRepairFinding(issue, periodMatch ? Number(periodMatch[1]) : undefined);
+  });
+  const vietnamesePeriodFindings: PedagogyAuditFinding[] = isVietnameseSubjectName(input.subject)
+    ? (() => {
+        const classification = classifyVietnameseLesson(input, JSON.stringify(lesson));
+        const isGrade1Phonics =
+          classification.primaryType === "phonics" && /lớp\s*1\b|grade\s*1\b/i.test(input.grade || "");
+        const periods = lesson.periodPlans?.length
+          ? lesson.periodPlans
+          : [{ periodNumber: 1, focus: lesson.generalInfo.lessonTitle, outcomes: lesson.outcomes, activities: lesson.activities }];
+        return periods.flatMap((period, idx) => {
+          const periodType = isGrade1Phonics
+            ? "phonics"
+            : classifyVietnameseLesson({ ...input, lessonTitle: period.focus || input.lessonTitle }, JSON.stringify(period)).primaryType
+              || classification.primaryType;
+          const periodNum = Number(period.periodNumber || idx + 1);
+          return vietnamesePeriodIssues(period, { periodNumber: periodNum, lessonType: periodType }, input)
+            .map((issue) => subjectIssueToRepairFinding(issue, periodNum));
+        });
+      })()
+    : [];
+
   return [
     ...validateLessonQuality(lesson),
     ...validateLessonTime(lesson),
@@ -2915,6 +2732,8 @@ function lessonQualityFindings(lesson: LessonPlan, input: LessonInput) {
     ...(isVietnameseSubjectName(input.subject) ? validateVietnameseTaskCoverage(lesson, input, lesson.meta?.vietnameseSourceInventory) : []),
     ...(isNaturalSocialSubject(input) ? validateNaturalSocialLesson(lesson, input) : []),
     ...(isNaturalSocialSubject(input) ? validateNaturalSocialTaskCoverage(lesson, input, lesson.meta?.naturalSocialSourceInventory) : []),
+    ...subjectIssues,
+    ...vietnamesePeriodFindings,
   ];
 }
 
@@ -3200,6 +3019,7 @@ async function applyLessonQualityRepair(
   ocrText: string,
   strategy: PlanModelStrategy,
   repairAlreadyApplied: boolean,
+  onProgress?: LiveGenerationProgressCallback,
 ) {
   let initialLesson = lesson;
   let mechanicalRepairApplied = false;
@@ -3219,8 +3039,26 @@ async function applyLessonQualityRepair(
     }
   }
 
+  const initialFindings = lessonQualityFindings(initialLesson, input);
+  const repairableInitialCount = (isVietnameseSubject(input)
+    ? vietnameseAiRepairFindings(initialFindings)
+    : initialFindings.filter((f) => f.severity === "error" && f.autoFixable === true)
+  ).length;
+
+  onProgress?.({
+    stage: "audit",
+    percent: 82,
+    label: "Hậu kiểm 236 quy tắc sư phạm",
+    detail: repairableInitialCount > 0
+      ? `Đã rà soát toàn bộ mục tiêu, thời lượng 35 phút và cặp GV–HS (${repairableInitialCount} điểm cần tự sửa)...`
+      : "Đã rà soát chéo toàn bộ mục tiêu, thời lượng 35 phút và cặp hoạt động GV–HS...",
+    issueCount: repairableInitialCount,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
+
   if (!canStartAiRepair("global-quality-repair", MIN_QUALITY_REPAIR_BUDGET_MS, {
-    issueCount: lessonQualityFindings(initialLesson, input).length,
+    issueCount: initialFindings.length,
     subject: input.subject,
     plan: strategy.plan,
   })) {
@@ -3235,12 +3073,22 @@ async function applyLessonQualityRepair(
     initialValue: initialLesson,
     validate: (currentLesson) => lessonQualityFindings(currentLesson, input),
     repairableFindings: isVietnameseSubject(input) ? vietnameseAiRepairFindings : undefined,
-    repair: async (currentLesson, findings) => {
+    repair: async (currentLesson, findings, round) => {
       if (!canStartAiRepair("global-quality-repair-round", MIN_QUALITY_REPAIR_BUDGET_MS, {
         issueCount: findings.length,
         subject: input.subject,
         plan: strategy.plan,
       })) return null;
+      onProgress?.({
+        stage: "repair",
+        percent: Math.min(92, 85 + round * 3),
+        label: `Tự động tối ưu & sửa lỗi cục bộ (vòng ${round})`,
+        detail: `AI đang tự động hoàn thiện ${findings.length} chi tiết sư phạm trước khi xuất bản A4...`,
+        issueCount: findings.length,
+        repairApplied: true,
+        subject: input.subject,
+        lessonTitle: input.lessonTitle,
+      });
       if (findings.some((finding) => finding.periodNumber === undefined)) {
         return repairDefaultLessonByFindings(currentLesson, input, ocrText, strategy, findings);
       }
@@ -3256,22 +3104,203 @@ async function applyLessonQualityRepair(
   return { lesson: result.value, pedagogyAudit };
 }
 
+function normalizeGenericBlueprint(input: LessonInput, raw: GenericSubjectBlueprint): GenericSubjectBlueprint {
+  const expectedPeriods = Math.max(2, Number(input.periods || 2));
+  const duration = Math.max(25, Number(input.duration || 35));
+  const lessonTitle = assertSpecificLessonTitle(raw?.lessonTitle || input.lessonTitle, input.subject);
+  const rawPeriods = Array.isArray(raw?.periods) ? raw.periods : [];
+  const defaultDurations = [5, Math.max(12, duration - 20), 10, 5];
+
+  const periods: GenericSubjectPeriodBlueprint[] = Array.from({ length: expectedPeriods }, (_, idx) => {
+    const periodNumber = idx + 1;
+    const rawPeriod = rawPeriods.find((p) => Number(p?.periodNumber) === periodNumber) || rawPeriods[idx];
+    const focus = rawPeriod?.focus?.trim() || `Tiết ${periodNumber}: trọng tâm ${lessonTitle}`;
+    const rawActs = Array.isArray(rawPeriod?.activities) ? rawPeriod.activities : [];
+    return {
+      periodNumber,
+      focus,
+      objectives: asStringList(rawPeriod?.objectives).length
+        ? asStringList(rawPeriod?.objectives)
+        : [`Hoàn thành mục tiêu trọng tâm Tiết ${periodNumber} của bài ${lessonTitle}.`],
+      sourceFocus: rawPeriod?.sourceFocus || `Nội dung SGK phân bổ cho Tiết ${periodNumber}/${expectedPeriods}`,
+      continuityIn: rawPeriod?.continuityIn || (periodNumber === 1 ? "Mở đầu bài học từ trải nghiệm và tranh/tình huống SGK." : `Nối tiếp kết quả học tập của Tiết ${periodNumber - 1}.`),
+      continuityOut: rawPeriod?.continuityOut || (periodNumber < expectedPeriods ? `Chuẩn bị chuyển sang Tiết ${periodNumber + 1}.` : "Chốt toàn bài và vận dụng vào đời sống."),
+      activities: requiredActivityPhases.map((phase, actIdx) => {
+        const matched = rawActs.find((a) => activityPhaseKey(a) === phase) || rawActs[actIdx];
+        return {
+          phase,
+          title: matched?.title?.trim() || phase,
+          objective: matched?.objective?.trim() || `Tổ chức hoạt động ${phase.toLowerCase()} bám trọng tâm Tiết ${periodNumber}.`,
+          durationMinutes: Number(matched?.durationMinutes) || defaultDurations[actIdx] || 5,
+          keyTasks: matched?.keyTasks || "",
+          handoffToNext: matched?.handoffToNext || "",
+        };
+      }),
+    };
+  });
+
+  return {
+    lessonTitle,
+    outcomes: raw?.outcomes || {},
+    materials: {
+      teacher: asStringList(raw?.materials?.teacher).length ? asStringList(raw?.materials?.teacher) : [`SGK ${input.subject} ${input.grade}`, "Tranh minh họa/phiếu học tập"],
+      students: asStringList(raw?.materials?.students).length ? asStringList(raw?.materials?.students) : [`SGK ${input.subject} ${input.grade}`, "Vở ghi"],
+    },
+    assessment: {
+      criteria: asStringList(raw?.assessment?.criteria),
+      evidence: asStringList(raw?.assessment?.evidence),
+      comments: asStringList(raw?.assessment?.comments),
+    },
+    contextFit: {
+      notes: asStringList(raw?.contextFit?.notes),
+    },
+    periods,
+  };
+}
+
+async function generateGenericSubjectChunkedWithModel(
+  input: LessonInput,
+  ocrText: string,
+  strategy: PlanModelStrategy,
+  onProgress?: LiveGenerationProgressCallback,
+) {
+  const expectedPeriods = Math.max(2, Number(input.periods || 2));
+  onProgress?.({
+    stage: "blueprint",
+    percent: 34,
+    label: `Lập khung ${expectedPeriods} tiết môn ${input.subject}`,
+    detail: `Đang chia mạch kiến thức ${input.lessonTitle} thành ${expectedPeriods} tiết độc lập chuẩn CV 2345...`,
+    totalPeriods: expectedPeriods,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
+
+  const blueprintResult = await fetchAiJsonContent(strategy.blueprint, [
+    { role: "system", content: "Bạn chỉ trả JSON hợp lệ theo schema Blueprint. Nhiệm vụ là lập khung phân tiết mạch lạc, súc tích, không lan man." },
+    { role: "user", content: buildGenericSubjectBlueprintPrompt(input, ocrText) },
+  ]);
+  const blueprint = normalizeGenericBlueprint(input, extractJson<GenericSubjectBlueprint>(blueprintResult.content));
+
+  let completedPeriods = 0;
+  onProgress?.({
+    stage: "draft",
+    percent: 46,
+    label: `Soạn song song từng tiết (${input.subject})`,
+    detail: `Đang soạn chi tiết 2 cột GV–HS cho ${expectedPeriods} tiết (xử lý song song để tối ưu tốc độ & độ ổn định)...`,
+    periodNumber: 1,
+    totalPeriods: expectedPeriods,
+    subject: input.subject,
+    lessonTitle: blueprint.lessonTitle,
+  });
+
+  let detailModelUsed = blueprintResult.model;
+  const generatedPeriods = await runWithConcurrency(blueprint.periods, 4, async (periodBp) => {
+    const messages = [
+      { role: "system" as const, content: buildSubjectSystemRole(input) },
+      { role: "user" as const, content: buildGenericSubjectPeriodPrompt(input, ocrText, blueprint, periodBp) },
+    ];
+    let periodResult: AiGenerationResult;
+    try {
+      periodResult = await fetchAiJsonContent(strategy.detail, messages);
+    } catch (firstErr) {
+      if (firstErr instanceof GenerationTimeoutError || remainingGenerationMs() < 35_000) {
+        throw firstErr;
+      }
+      console.warn("[EduPlan AI] Retrying single generic period", {
+        subject: input.subject,
+        periodNumber: periodBp.periodNumber,
+        message: firstErr instanceof Error ? firstErr.message : "Unknown error",
+      });
+      periodResult = await fetchAiJsonContent(strategy.detail, messages);
+    }
+    detailModelUsed = periodResult.model;
+    const rawPeriod = extractJson<PeriodPlan>(periodResult.content);
+    completedPeriods += 1;
+    const percent = Math.min(76, 46 + Math.round((completedPeriods / expectedPeriods) * 30));
+    onProgress?.({
+      stage: "draft",
+      percent,
+      label: `Đã hoàn thiện Tiết ${completedPeriods}/${expectedPeriods} (${input.subject})`,
+      detail: `Vừa xong kịch bản chi tiết Tiết ${periodBp.periodNumber}: ${periodBp.focus}`,
+      periodNumber: periodBp.periodNumber,
+      totalPeriods: expectedPeriods,
+      subject: input.subject,
+      lessonTitle: blueprint.lessonTitle,
+    });
+    return {
+      ...rawPeriod,
+      periodNumber: periodBp.periodNumber,
+      focus: rawPeriod.focus?.trim() || periodBp.focus,
+    } satisfies PeriodPlan;
+  });
+
+  generatedPeriods.sort((a, b) => Number(a.periodNumber) - Number(b.periodNumber));
+
+  const assembledRaw = {
+    generalInfo: {
+      subject: input.subject,
+      grade: input.grade,
+      lessonTitle: blueprint.lessonTitle,
+      book: input.book,
+      periods: expectedPeriods,
+      duration: input.duration,
+    },
+    outcomes: blueprint.outcomes,
+    materials: blueprint.materials,
+    assessment: blueprint.assessment,
+    contextFit: blueprint.contextFit,
+    periodPlans: generatedPeriods,
+    activities: generatedPeriods[0]?.activities || [],
+  };
+
+  const lesson = normalizeLesson(input, assembledRaw as unknown as LessonPlan, detailModelUsed);
+  const pedagogyAudit = buildPedagogyAudit(lesson, input, false);
+  return { lesson, pedagogyAudit };
+}
+
 async function generateLessonWithStrategy(input: LessonInput, ocrText: string, strategy: PlanModelStrategy, options: GenerateLessonOptions = {}) {
   if (isMathSubject(input)) {
     console.info("[EduPlan AI] Math subject detected; using chunked generation", { model: strategy.detail.model, periods: input.periods });
-    return generateMathLessonChunkedWithModel(input, ocrText, strategy);
+    return generateMathLessonChunkedWithModel(input, ocrText, strategy, options.onProgress);
   }
 
   if (isVietnameseSubject(input)) {
     console.info("[EduPlan AI] Vietnamese subject detected; using classifier-driven chunked generation", { model: strategy.detail.model, periods: input.periods });
-    return generateVietnameseLessonChunkedWithModel(input, ocrText, strategy, options.vietnameseSourceInventory);
+    return generateVietnameseLessonChunkedWithModel(input, ocrText, strategy, options.vietnameseSourceInventory, options.onProgress);
   }
 
   if (isNaturalSocialSubject(input)) {
     console.info("[EduPlan AI] Natural-social subject detected; using inquiry-driven chunked generation", { model: strategy.detail.model, periods: input.periods });
-    return generateNaturalSocialLessonChunkedWithModel(input, ocrText, strategy, options.naturalSocialSourceInventory);
+    return generateNaturalSocialLessonChunkedWithModel(input, ocrText, strategy, options.naturalSocialSourceInventory, options.onProgress);
   }
 
+  if (Number(input.periods || 1) >= 2) {
+    console.info("[EduPlan AI] Multi-period subject detected; using blueprint + parallel per-period chunked generation", {
+      subject: input.subject,
+      model: strategy.detail.model,
+      periods: input.periods,
+    });
+    return generateGenericSubjectChunkedWithModel(input, ocrText, strategy, options.onProgress);
+  }
+
+  options.onProgress?.({
+    stage: "blueprint",
+    percent: 34,
+    label: `Thiết kế tiến trình ${input.subject} CV 2345`,
+    detail: `Đang phân tích ngữ liệu ${input.lessonTitle} và lập khung ${input.periods} tiết × ${input.duration || 35} phút...`,
+    totalPeriods: input.periods,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
+  options.onProgress?.({
+    stage: "draft",
+    percent: 52,
+    label: `Soạn kịch bản bảng 2 cột GV–HS (${input.subject})`,
+    detail: `Đang dựng chi tiết 4 hoạt động Khởi động → Khám phá → Luyện tập → Vận dụng cho ${input.lessonTitle}...`,
+    totalPeriods: input.periods,
+    subject: input.subject,
+    lessonTitle: input.lessonTitle,
+  });
   const generated = await fetchAiJsonContent(strategy.detail, [
     { role: "system", content: buildSubjectSystemRole(input) },
     { role: "user", content: buildSubjectPrompt(input, ocrText) },
@@ -3280,6 +3309,15 @@ async function generateLessonWithStrategy(input: LessonInput, ocrText: string, s
   const originalLesson = lesson;
   let repairApplied = false;
   if (hasStructuralIssues(lesson, input) || hasQualityIssues(lesson, input) || isMissingPeriods(lesson, input.periods)) {
+    options.onProgress?.({
+      stage: "repair",
+      percent: 76,
+      label: `Chuẩn hóa cấu trúc môn ${input.subject}`,
+      detail: "AI đang tự động bổ sung chi tiết sư phạm đặc trưng môn học và cân bằng bảng GV–HS...",
+      repairApplied: true,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
     try {
       const repaired = await fetchAiJsonContent(strategy.repair, [
         { role: "system", content: "Bạn chỉ trả JSON hợp lệ theo schema LessonPlan. Nhiệm vụ là sửa giáo án sơ sài thành giáo án chi tiết, sinh động, bám CTGDPT 2018." },
@@ -3307,20 +3345,32 @@ async function generateLessonWithStrategy(input: LessonInput, ocrText: string, s
 
 async function generateLesson(input: LessonInput, ocrText: string, strategy: PlanModelStrategy, options: GenerateLessonOptions = {}) {
   const generated = await generateLessonWithStrategy(input, ocrText, strategy, options);
-  if (strategy.plan === "free") {
-    console.info("[EduPlan AI] FREE global quality repair skipped", {
-      requestId: currentGenerationContext()?.requestId,
-      issueCount: lessonQualityFindings(generated.lesson, input).length,
-    });
-    return generated;
-  }
-  return applyLessonQualityRepair(
+  const repaired = await applyLessonQualityRepair(
     generated.lesson,
     input,
     ocrText,
     strategy,
     Boolean(generated.pedagogyAudit.repairApplied),
+    options.onProgress,
   );
+  if ((input.uploadedAssets || []).some((a) => a.type === "image")) {
+    options.onProgress?.({
+      stage: "save",
+      percent: 93,
+      label: "Cắt & nhúng hình minh họa SGK sắc nét",
+      detail: `Đang cắt ảnh trực quan độ nét cao từ SGK ${input.subject} chèn vào đúng hoạt động của giáo viên...`,
+      totalPeriods: input.periods,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
+  }
+  const lessonWithVisuals = await attachSgkCropsToLesson(repaired.lesson, input, {
+    lessonType: repaired.pedagogyAudit?.lessonType,
+  });
+  return {
+    ...repaired,
+    lesson: lessonWithVisuals,
+  };
 }
 
 function stripUndefinedDeep<T>(value: T): T {
@@ -3341,18 +3391,19 @@ async function saveGeneratedLesson(uid: string, lesson: LessonPlan) {
     lesson.generalInfo?.lessonTitle,
     lesson.generalInfo?.subject,
   );
+  const firestoreSafeLesson = await ensureLessonFitsFirestoreLimit({
+    ...lesson,
+    generalInfo: { ...lesson.generalInfo, lessonTitle: title },
+  });
   const ref = getFirebaseDb().collection("lessons").doc();
   const now = new Date();
   await ref.set(stripUndefinedDeep({
     ownerId: uid,
     title,
-    subject: lesson.generalInfo?.subject || "",
-    grade: lesson.generalInfo?.grade || "",
-    periods: Number(lesson.generalInfo?.periods || 1),
-    lesson: {
-      ...lesson,
-      generalInfo: { ...lesson.generalInfo, lessonTitle: title },
-    },
+    subject: firestoreSafeLesson.generalInfo?.subject || "",
+    grade: firestoreSafeLesson.generalInfo?.grade || "",
+    periods: Number(firestoreSafeLesson.generalInfo?.periods || 1),
+    lesson: firestoreSafeLesson,
     createdAt: now,
     updatedAt: now,
     expiresAt: lessonExpiresAt(),
@@ -3401,7 +3452,10 @@ function buildOperationTelemetry(options: {
   };
 }
 
-export async function POST(request: Request) {
+async function executeGeneratePost(
+  request: Request,
+  onProgress?: LiveGenerationProgressCallback,
+): Promise<{ status: number; body: GenerateResponse }> {
   const requestStartedAt = Date.now();
   const requestState: { stage: NonNullable<GenerateResponse["stage"]> } = { stage: "unknown" };
   let reservation: UsageReservation | null = null;
@@ -3412,7 +3466,7 @@ export async function POST(request: Request) {
   try {
     const user = await requireUser();
     if (!user.emailVerified) {
-      return NextResponse.json<GenerateResponse>({ error: "Bạn cần xác minh email trước khi tạo giáo án.", stage: requestState.stage }, { status: 403 });
+      return { status: 403, body: { error: "Bạn cần xác minh email trước khi tạo giáo án.", stage: requestState.stage } };
     }
 
     const parsedInput = (await request.json()) as LessonInput;
@@ -3423,17 +3477,14 @@ export async function POST(request: Request) {
     requestedPeriods = Math.max(1, Number(input.periods || 1));
     const uploadedAssets = input.uploadedAssets;
     if (uploadedAssets.length > 10) {
-      return NextResponse.json<GenerateResponse>({ error: "Tối đa 10 ảnh SGK mỗi lần tạo.", stage: requestState.stage }, { status: 400 });
+      return { status: 400, body: { error: "Tối đa 10 ảnh SGK mỗi lần tạo.", stage: requestState.stage } };
     }
     const imagePayloadError = validateLessonImagePayload(uploadedAssets);
     if (imagePayloadError) {
-      return NextResponse.json<GenerateResponse>({ error: imagePayloadError, stage: requestState.stage }, { status: 413 });
+      return { status: 413, body: { error: imagePayloadError, stage: requestState.stage } };
     }
     if (!uploadedAssets.length && !isSpecificLessonTitle(input.lessonTitle, input.subject)) {
-      return NextResponse.json<GenerateResponse>(
-        { error: LESSON_TITLE_REQUIRED_MESSAGE, stage: requestState.stage },
-        { status: 422 },
-      );
+      return { status: 422, body: { error: LESSON_TITLE_REQUIRED_MESSAGE, stage: requestState.stage } };
     }
     const requestId = request.headers.get("idempotency-key") || crypto.randomUUID();
     const security = generationSecurityContext(
@@ -3451,7 +3502,53 @@ export async function POST(request: Request) {
     strategy = selectedStrategy;
     const { lesson, pedagogyAudit, ocrTextLength } = await withGenerationDeadline(requestId, async () => {
       requestState.stage = "ocr";
-      const ocrResult = await runOpenAiOcr(input);
+      if (
+        !input.uploadedAssets.length
+        || input.uploadedAssets.some((a) => a.type === "image" && !a.dataUrl)
+      ) {
+        onProgress?.({
+          stage: "ocr",
+          percent: 8,
+          label: "Tự động nạp trang SGK gốc từ thư viện",
+          detail: `Đang tải trang SGK gốc cho ${input.lessonTitle || input.subject} để đối chiếu và cắt hình minh họa...`,
+          totalPeriods: requestedPeriods,
+          subject: input.subject,
+          lessonTitle: input.lessonTitle,
+        });
+        const autoSgkAssets = await hydrateSgkAssetsFromCatalog(input).catch(() => []);
+        if (autoSgkAssets.length > 0) {
+          input = { ...input, uploadedAssets: autoSgkAssets };
+        }
+      }
+      const effectiveAssetCount = input.uploadedAssets.length;
+      const shouldAutoLoadSgv = Boolean(input.useTeacherGuide && !input.teacherGuideContext?.trim());
+      onProgress?.({
+        stage: "ocr",
+        percent: 12,
+        label: shouldAutoLoadSgv ? "Quét song song ngữ liệu SGK & Sách giáo viên" : "Quét OCR & nhận diện ngữ liệu SGK",
+        detail: effectiveAssetCount
+          ? `Đang quét chữ, tranh minh họa từ ${effectiveAssetCount} trang SGK${shouldAutoLoadSgv ? " đồng thời đối chiếu SGV" : ""}...`
+          : `Đang khởi tạo ngữ liệu chuẩn cho bài ${input.lessonTitle || input.subject}...`,
+        totalPeriods: requestedPeriods,
+        subject: input.subject,
+        lessonTitle: input.lessonTitle,
+      });
+
+      // Chạy song song OCR SGK và tự động tải/OCR SGV để cắt đôi thời gian khởi động cho cả 13 môn
+      const sgvParallelPromise = shouldAutoLoadSgv
+        ? loadTeacherGuideContextForLesson(input, selectedStrategy.plan).catch((sgvError) => {
+            console.warn("[EduPlan AI] Parallel teacher guide auto-load skipped", {
+              requestId,
+              message: sgvError instanceof Error ? sgvError.message : "Unknown SGV error",
+            });
+            return null;
+          })
+        : Promise.resolve(null);
+
+      const [ocrResult, parallelTeacherGuide] = await Promise.all([
+        runOpenAiOcr(input, selectedStrategy.plan),
+        sgvParallelPromise,
+      ]);
       ocrStats = {
         textLength: ocrResult.text.length,
         cacheHitCount: ocrResult.cacheHitCount,
@@ -3463,6 +3560,60 @@ export async function POST(request: Request) {
         candidates: [{ value: input.lessonTitle, source: "user-input", confidence: 0.95 }],
       }));
       input = { ...input, lessonTitle: lockedTitle };
+
+      if (shouldAutoLoadSgv) {
+        let loadedTeacherGuide = parallelTeacherGuide;
+        if (!loadedTeacherGuide) {
+          onProgress?.({
+            stage: "sgv",
+            percent: 22,
+            label: "Đối chiếu Sách giáo viên (SGV)",
+            detail: `Đang tự động nạp trang SGV tương ứng cho ${lockedTitle} để khóa mục tiêu & gợi ý tổ chức...`,
+            totalPeriods: requestedPeriods,
+            subject: input.subject,
+            lessonTitle: lockedTitle,
+          });
+          try {
+            loadedTeacherGuide = await loadTeacherGuideContextForLesson(input, selectedStrategy.plan);
+          } catch (sgvError) {
+            console.warn("[EduPlan AI] Teacher guide auto-load skipped", {
+              requestId,
+              message: sgvError instanceof Error ? sgvError.message : "Unknown SGV error",
+            });
+          }
+        }
+        if (loadedTeacherGuide?.text) {
+          input = { ...input, teacherGuideContext: loadedTeacherGuide.text };
+          console.info("[EduPlan AI] Auto-loaded SGV teacher guide pages", {
+            requestId,
+            lessonId: loadedTeacherGuide.lessonId,
+            sgvPages: loadedTeacherGuide.sgvPages,
+            cacheHitCount: loadedTeacherGuide.cacheHitCount,
+            cacheMissCount: loadedTeacherGuide.cacheMissCount,
+          });
+          onProgress?.({
+            stage: "sgv",
+            percent: 28,
+            label: "Đã đối chiếu Sách giáo viên (SGV)",
+            detail: `Đã khóa dữ kiện SGV (${loadedTeacherGuide.sgvPages.length} trang) cho ${lockedTitle}.`,
+            sgvLoaded: true,
+            totalPeriods: requestedPeriods,
+            subject: input.subject,
+            lessonTitle: lockedTitle,
+          });
+        }
+      } else {
+        onProgress?.({
+          stage: "sgv",
+          percent: 24,
+          label: "Khóa ngữ liệu SGK gốc",
+          detail: `Đã trích xuất ngữ liệu chuẩn từ SGK cho ${lockedTitle}.`,
+          sgvLoaded: Boolean(input.teacherGuideContext?.trim()),
+          totalPeriods: requestedPeriods,
+          subject: input.subject,
+          lessonTitle: lockedTitle,
+        });
+      }
 
       let cachedVietnameseInventory: Awaited<ReturnType<typeof readVietnameseSourceInventory>> = null;
       let cachedNaturalSocialInventory: Awaited<ReturnType<typeof readNaturalSocialSourceInventory>> = null;
@@ -3498,6 +3649,7 @@ export async function POST(request: Request) {
       const generated = await generateLesson(input, ocrResult.text, selectedStrategy, {
         vietnameseSourceInventory: cachedVietnameseInventory?.inventory,
         naturalSocialSourceInventory: cachedNaturalSocialInventory?.inventory,
+        onProgress,
       });
       if (isVietnameseSubject(input)) {
         const mergedInventory = mergeVietnameseSourceInventories(
@@ -3553,7 +3705,16 @@ export async function POST(request: Request) {
         ...generated,
         ocrTextLength: ocrResult.text.length,
       };
-    }, (context) => { telemetryHolder.current = context; });
+    }, (context) => { telemetryHolder.current = context; }, generationSoftTimeoutForPeriods(requestedPeriods));
+    onProgress?.({
+      stage: "save",
+      percent: 96,
+      label: "Đóng gói bản A4 & lưu lịch sử",
+      detail: "Đang hoàn tất hồ sơ kiểm định CV 2345 và chuẩn bị bản in Word (.docx)...",
+      totalPeriods: requestedPeriods,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
+    });
     const generationCalls: GenerationCallMetric[] = telemetryHolder.current?.calls.filter((call) => call.scope !== "ocr" && call.outcome === "success") || [];
     const detailModels = Array.from(new Set(generationCalls.filter((call) => call.scope === "detail").map((call) => call.model)));
     const fallbackUsed = generationCalls.some((call) => call.fallbackUsed);
@@ -3571,13 +3732,25 @@ export async function POST(request: Request) {
       ocrCacheHitCount: ocrStats.cacheHitCount,
       ocrCacheMissCount: ocrStats.cacheMissCount,
     }));
-    return NextResponse.json<GenerateResponse>({
-      lesson,
-      lessonId,
-      pedagogyAudit,
-      ocrTextLength,
-      modelRouting: { primaryModel: strategy.detail.model, modelUsed, fallbackUsed },
+    onProgress?.({
+      stage: "completed",
+      percent: 100,
+      label: "Hoàn tất giáo án chuẩn CV 2345",
+      detail: "Giáo án đã sẵn sàng xem trước và xuất Word (.docx).",
+      totalPeriods: requestedPeriods,
+      subject: input.subject,
+      lessonTitle: input.lessonTitle,
     });
+    return {
+      status: 200,
+      body: {
+        lesson,
+        lessonId,
+        pedagogyAudit,
+        ocrTextLength,
+        modelRouting: { primaryModel: strategy.detail.model, modelUsed, fallbackUsed },
+      },
+    };
   } catch (error) {
     if (reservation) await releaseUsage(reservation, `generate_failed_${requestState.stage}`, buildOperationTelemetry({
       outcome: "failed",
@@ -3591,17 +3764,77 @@ export async function POST(request: Request) {
       ocrCacheMissCount: ocrStats.cacheMissCount,
     })).catch(() => undefined);
     const policyError = subscriptionErrorResponse(error);
-    if (policyError) return NextResponse.json<GenerateResponse>({ ...policyError.body, stage: requestState.stage }, { status: policyError.status });
+    if (policyError) return { status: policyError.status, body: { ...policyError.body, stage: requestState.stage } };
     if (error instanceof LessonTitleResolutionError) {
-      return NextResponse.json<GenerateResponse>(
-        { error: error.message, stage: requestState.stage },
-        { status: error.status },
-      );
+      return { status: error.status, body: { error: error.message, stage: requestState.stage } };
     }
     const rawMessage = error instanceof Error ? error.message : "Không thể tạo giáo án lúc này.";
     const status = error instanceof GenerationTimeoutError ? 504 : error instanceof Error && error.name === "UNAUTHENTICATED" ? 401 : 500;
     const errorStage: GenerateResponse["stage"] = requestState.stage;
     const message = errorStage === "ocr" ? `Lỗi OCR OpenAI: ${rawMessage}` : errorStage === "openai" ? `Lỗi AI: ${rawMessage}` : rawMessage;
-    return NextResponse.json<GenerateResponse>({ error: message, stage: errorStage }, { status });
+    return { status, body: { error: message, stage: errorStage } };
   }
+}
+
+export async function POST(request: Request) {
+  const wantsStream = request.headers.get("x-eduplan-stream") === "1";
+  if (!wantsStream) {
+    const { status, body } = await executeGeneratePost(request);
+    return NextResponse.json<GenerateResponse>(body, { status });
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const sendEvent = (eventName: string, data: unknown) => {
+        try {
+          controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          // Stream closed by client
+        }
+      };
+
+      const heartbeat = setInterval(() => {
+        try {
+          controller.enqueue(encoder.encode(": keepalive\n\n"));
+        } catch {
+          clearInterval(heartbeat);
+        }
+      }, 10_000);
+
+      try {
+        const result = await executeGeneratePost(request, (progressEvent) => {
+          sendEvent("progress", progressEvent);
+        });
+        if (result.status >= 200 && result.status < 300 && result.body.lesson) {
+          sendEvent("complete", result.body);
+        } else {
+          sendEvent("error", { status: result.status, ...result.body });
+        }
+      } catch (err) {
+        sendEvent("error", {
+          status: 500,
+          error: err instanceof Error ? err.message : "Không thể tạo giáo án lúc này.",
+          stage: "unknown",
+        });
+      } finally {
+        clearInterval(heartbeat);
+        try {
+          controller.close();
+        } catch {
+          // Ignore close race
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

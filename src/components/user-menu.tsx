@@ -90,9 +90,13 @@ export function UserMenu({ user, onUserChange, onOpenLesson }: UserMenuProps) {
   const avatarUrl = avatarPreview || user.photoURL;
 
   return <div className="relative">
-    <button id="open-account-center" className="group flex items-center gap-2.5 rounded-xl border border-surface-200 bg-white/80 px-3 py-2 text-left shadow-soft backdrop-blur-sm transition hover:-translate-y-0.5 hover:shadow-card-hover" onClick={() => setOpen(true)} aria-haspopup="dialog">
-      <span className={avatarClass}>{user.photoURL ? <img src={user.photoURL} alt="Ảnh đại diện" /> : (user.displayName || user.email || user.phoneNumber || "U").slice(0, 1).toUpperCase()}</span>
-      <span className="hidden min-w-0 sm:block"><span className="block max-w-[150px] truncate text-sm font-bold text-slate-900">{user.displayName || user.phoneNumber || "Người dùng"}</span><span className="block text-[11px] font-bold uppercase text-emerald-600">{planLabel(activePlan)} · {activeCard?.remaining || 0} còn lại</span></span>
+    <button id="open-account-center" className="group inline-flex items-center gap-2 rounded-full px-2 py-1 text-left transition hover:bg-slate-100/80" onClick={() => setOpen(true)} aria-haspopup="dialog">
+      <span className={`${avatarClass} !h-6 !w-6 !text-[11px]`}>{user.photoURL ? <img src={user.photoURL} alt="Ảnh đại diện" /> : (user.displayName || user.email || user.phoneNumber || "U").slice(0, 1).toUpperCase()}</span>
+      <span className="hidden min-w-0 items-center gap-1.5 sm:inline-flex">
+        <span className="max-w-[130px] truncate text-xs font-bold text-slate-900">{user.displayName || user.phoneNumber || "Người dùng"}</span>
+        <span className="text-slate-300">·</span>
+        <span className="text-[11px] font-bold text-emerald-600 tabular-nums">{planLabel(activePlan)} ({activeCard?.remaining || 0})</span>
+      </span>
     </button>
 
     {open ? <div className="account-overlay" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>

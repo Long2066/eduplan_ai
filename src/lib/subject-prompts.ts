@@ -1,4 +1,5 @@
 import { getPedagogyProfile, gradeBandFor } from "./pedagogy-profiles";
+import { buildThinkingDevelopmentInstruction } from "./thinking-development";
 import { buildTeacherGuidePromptSection } from "./teacher-guide-mapping";
 import { buildPhaseQualityPromptBlock } from "./lesson-phase-quality";
 import { getNaturalSocialPedagogyProfile } from "./natural-social-pedagogy";
@@ -225,10 +226,11 @@ Checklist chất lượng:\n${formatGuidanceList(profile.qualityChecks)}`;
 }
 
 export function pedagogyProfileGuidance(input: LessonInput) {
+  const thinkingBlock = buildThinkingDevelopmentInstruction(input);
   const profile = getPedagogyProfile(input.subject);
   if (!profile) {
     return `Logic sư phạm theo môn:
-- Chưa có Pedagogy Profile riêng cho môn "${input.subject}". Hãy bám CTGDPT 2018, đặc trưng môn học và nội dung SGK; không dùng hoạt động chung chung.`;
+- Chưa có Pedagogy Profile riêng cho môn "${input.subject}". Hãy bám CTGDPT 2018, đặc trưng môn học và nội dung SGK; không dùng hoạt động chung chung.${thinkingBlock ? `\n${thinkingBlock}` : ""}`;
   }
 
   const gradeBand = gradeBandFor(input.grade);
@@ -269,7 +271,7 @@ Checklist chất lượng riêng của môn, phải tự soi trước khi trả 
 ${formatGuidanceList(profile.qualityChecks)}
 
 Gợi ý tự sửa nếu giáo án bị lệch logic môn:
-${formatGuidanceList(profile.repairHints)}`;
+${formatGuidanceList(profile.repairHints)}${thinkingBlock ? `\n${thinkingBlock}` : ""}`;
 }
 
 export function buildSubjectSystemRole(input: LessonInput): string {
@@ -1879,5 +1881,178 @@ Schema JSON:
     "timeBreakdown": { "instructionMinutes": number, "distributionMinutes": number, "thinkingMinutes": number, "workingMinutes": number, "presentationMinutes": number, "feedbackMinutes": number, "consolidationMinutes": number, "transitionMinutes": number, "flexibleMinutes": number }
   }],
   "handoff": { "learned": string, "unresolvedRisks": string[], "nextBridge": string }
+}`;
+}
+
+export type GenericSubjectPeriodBlueprint = {
+  periodNumber: number;
+  focus: string;
+  objectives: string[];
+  sourceFocus?: string;
+  continuityIn?: string;
+  continuityOut?: string;
+  activities: Array<{
+    phase: string;
+    title: string;
+    objective: string;
+    durationMinutes: number;
+    keyTasks?: string;
+    handoffToNext?: string;
+  }>;
+};
+
+export type GenericSubjectBlueprint = {
+  lessonTitle: string;
+  outcomes?: Partial<LessonOutcomes>;
+  materials?: { teacher?: string[]; students?: string[] };
+  assessment?: { criteria?: string[]; evidence?: string[]; comments?: string[] };
+  contextFit?: { notes?: string[] };
+  periods: GenericSubjectPeriodBlueprint[];
+};
+
+export function buildGenericSubjectBlueprintPrompt(input: LessonInput, ocrText: string) {
+  const periods = Math.max(2, Number(input.periods || 2));
+  const duration = Math.max(25, Number(input.duration || 35));
+  const style = input.style || "Dạy thật trên lớp";
+  const facilities = input.facilities === "auto" ? "AI tự chọn theo bối cảnh" : input.facilities.join(", ");
+
+  return `Bạn là chuyên gia thiết kế kế hoạch bài dạy môn ${input.subject} cấp Tiểu học chuẩn Công văn 2345/BGDĐT-GDTH và CTGDPT 2018.
+Nhiệm vụ bước 1: Lập BẢN ĐỒ KHUNG TOÀN BÀI (Blueprint) gọn, rõ, mạch lạc cho ${periods} tiết để bước 2 sinh chi tiết từng tiết riêng biệt (giảm tải độ dài, tránh trùng lặp giữa các tiết).
+
+Thông tin bài học:
+- Môn học: ${input.subject} | Lớp: ${input.grade} | Bộ sách: ${bookContext(input)}
+- Tên bài: ${input.lessonTitle}
+- Tổng số tiết: ${periods} tiết (${duration} phút/tiết)
+- Phong cách: ${style} | Đối tượng HS: ${input.studentProfile} | Môi trường: ${input.teachingEnvironment} | Cơ sở vật chất: ${facilities}
+- Địa phương: ${localityContext(input)}
+- Yêu cầu thêm: ${input.specialRequest || "Không có"}
+
+${curriculumGuidance}
+${digitalCompetencyInstruction(input)}
+
+Đặc thù môn ${input.subject}:
+${pedagogyProfileGuidance(input)}
+
+${elementaryLocalityGuidance(input, ocrText)}
+
+${learningContextGuidance(input)}
+
+Chuẩn chất lượng 4 pha:
+${globalPhaseQualityGuidance("blueprint")}
+
+Ngữ liệu trích từ ảnh SGK (và SGV nếu có):
+${ocrText || "Chưa có OCR ảnh SGK; bám sát chương trình môn học theo tên bài và lớp."}
+
+QUY TẮC BẮT BUỘC CHO BLUEPRINT:
+1. Chỉ lập khung logic ngắn gọn, CHƯA viết kịch bản GV/HS chi tiết ở bước này.
+2. Phân bổ nội dung SGK hợp lý cho đúng ${periods} tiết: mỗi tiết có trọng tâm riêng biệt (focus), mạch nối tiếp rõ (continuityIn/continuityOut), KHÔNG lặp lại cùng một hoạt động/tình huống giữa các tiết.
+3. Mỗi tiết có đúng 4 pha theo thứ tự: "Khởi động", "Khám phá", "Luyện tập", "Vận dụng" với tổng durationMinutes xấp xỉ ${duration} phút (VD: 5 + 15 + 10 + 5 = ${duration}).
+4. materials.teacher và materials.students chỉ là danh sách tên đồ dùng/học liệu ngắn gọn (danh từ ngắn), không viết câu mô tả cách dạy.
+5. Tuyệt đối KHÔNG dùng từ "OCR" trong nội dung trả về.
+
+Trả về DUY NHẤT JSON hợp lệ theo schema:
+{
+  "lessonTitle": string,
+  "outcomes": ${input.enableDigitalCompetency ? `{ "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "digitalCompetencies": string[], "qualities": string[] }` : `{ "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "qualities": string[] }`},
+  "materials": { "teacher": string[], "students": string[] },
+  "assessment": { "criteria": string[], "evidence": string[], "comments": string[] },
+  "contextFit": { "notes": string[] },
+  "periods": [
+    {
+      "periodNumber": number,
+      "focus": string,
+      "objectives": string[],
+      "sourceFocus": string,
+      "continuityIn": string,
+      "continuityOut": string,
+      "activities": [
+        {
+          "phase": "Khởi động" | "Khám phá" | "Luyện tập" | "Vận dụng",
+          "title": string,
+          "objective": string,
+          "durationMinutes": number,
+          "keyTasks": string,
+          "handoffToNext": string
+        }
+      ]
+    }
+  ]
+}`;
+}
+
+export function buildGenericSubjectPeriodPrompt(
+  input: LessonInput,
+  ocrText: string,
+  blueprint: GenericSubjectBlueprint,
+  periodBlueprint: GenericSubjectPeriodBlueprint,
+) {
+  const duration = Math.max(25, Number(input.duration || 35));
+  const style = input.style || "Dạy thật trên lớp";
+  const creativeMode = style === "Sáng tạo, sinh động";
+
+  return `Bạn là giáo viên tiểu học giàu kinh nghiệm dạy môn ${input.subject} (${input.grade}, ${bookContext(input)}).
+Nhiệm vụ bước 2: Soạn kịch bản DẠY THẬT TRÊN LỚP thật chi tiết, sinh động cho RIÊNG TIẾT ${periodBlueprint.periodNumber}/${blueprint.periods.length} của bài "${blueprint.lessonTitle}".
+
+Khung kế hoạch đã khóa cho Tiết ${periodBlueprint.periodNumber}:
+${JSON.stringify(periodBlueprint)}
+
+Mục tiêu chung & học liệu toàn bài (để đồng bộ, không lặp nguyên văn):
+${JSON.stringify({ outcomes: blueprint.outcomes, materials: blueprint.materials })}
+
+${curriculumGuidance}
+${digitalCompetencyInstruction(input)}
+
+Đặc thù sư phạm môn ${input.subject}:
+${pedagogyProfileGuidance(input)}
+
+Chuẩn chất lượng 4 pha:
+${globalPhaseQualityGuidance("period")}
+
+Luật thiết kế Khởi động:
+${startupGuidance}
+
+Tiêu chuẩn chất lượng:
+${qualityGuidance(input)}
+${creativeMode ? `\n${creativeTeachingGuidance}` : ""}
+
+${learningContextGuidance(input)}
+
+Ngữ liệu gốc SGK (dùng đúng phần thuộc Tiết ${periodBlueprint.periodNumber}):
+${ocrText ? ocrText.slice(0, 7500) : "Bám sát chương trình môn học theo khung đã khóa."}
+
+QUY TẮC BẮT BUỘC CHO TIẾT ${periodBlueprint.periodNumber}:
+1. Bắt buộc đủ đúng 4 hoạt động theo thứ tự: "Khởi động", "Khám phá", "Luyện tập", "Vận dụng"; tổng durationMinutes = ${duration} phút.
+2. Mọi phần tử trong teacherActions phải bắt đầu bằng "GV ...", mọi phần tử trong studentActions phải bắt đầu bằng "HS ...".
+3. teacherActions và studentActions đi theo từng cặp cùng chỉ số (số phần tử bằng nhau, ăn khớp 100% từng lời nói/hành động GV với phản hồi/sản phẩm của HS):
+   - Khởi động (3-5 phút): 2–3 cặp; Khám phá (14-17 phút): 4–6 cặp; Luyện tập (8-10 phút): 3–4 cặp; Vận dụng (3-5 phút): 2–3 cặp.
+4. Mỗi hoạt động có rõ learningProducts (sản phẩm cụ thể), successCriteria (tiêu chí đánh giá ngắn gọn), expectedAnswer (đáp án/kết quả dự kiến), commonErrors (lỗi HS hay gặp) và teacherFeedback (cách GV phản hồi/chốt).
+5. outcomes của Tiết ${periodBlueprint.periodNumber} phải viết riêng đúng trọng tâm tiết này, không sao chép nguyên outcomes cả bài.
+6. Tuyệt đối KHÔNG dùng từ "OCR" trong nội dung trả về.
+
+Trả về DUY NHẤT JSON hợp lệ cho Tiết ${periodBlueprint.periodNumber}:
+{
+  "periodNumber": ${periodBlueprint.periodNumber},
+  "focus": string,
+  "outcomes": ${input.enableDigitalCompetency ? `{ "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "digitalCompetencies": string[], "qualities": string[] }` : `{ "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "qualities": string[] }`},
+  "activities": [
+    {
+      "phase": "Khởi động" | "Khám phá" | "Luyện tập" | "Vận dụng",
+      "title": string,
+      "objective": string,
+      "durationMinutes": number,
+      "teacherActions": string[],
+      "studentActions": string[],
+      "inputOrMaterials": string[],
+      "organization": "individual" | "pair" | "group" | "whole_class",
+      "learningProducts": string[],
+      "successCriteria": string[],
+      "expectedAnswer": string,
+      "acceptableResponses": string[],
+      "commonErrors": string[],
+      "teacherFeedback": string[],
+      "supportForStudentsNeedingHelp": string[],
+      "extensionForEarlyFinishers": string[]
+    }
+  ]
 }`;
 }
