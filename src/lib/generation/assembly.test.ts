@@ -192,9 +192,11 @@ describe("staged lesson assembly", () => {
       "free",
     );
 
-    const act1 = result.lesson.activities[0];
-    expect(act1.teacherVisuals).toBeDefined();
-    expect(act1.teacherVisuals?.[0].caption).toContain("SGK");
+    const act1 = result.lesson.periodPlans?.[0]?.activities[0];
+    expect(act1?.teacherVisuals).toBeDefined();
+    expect(act1?.teacherVisuals?.[0].caption).toContain("SGK");
+    // Top-level activities must not duplicate teacherVisuals when periodPlans exists (Firestore 1MB safety)
+    expect(result.lesson.activities.some((a) => a.teacherVisuals && a.teacherVisuals.length > 0)).toBe(false);
   });
 
   it("preserves Natural and Social Studies metadata and context guardrails", async () => {

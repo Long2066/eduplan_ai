@@ -9,7 +9,7 @@ import { ensureNonEmptyOutcomes, sanitizeMaterials } from "@/lib/lesson-format";
 import { sanitizeNaturalSocialSourceInventoryForLesson } from "@/lib/natural-social-source-inventory";
 import { bookContext } from "@/lib/subject-prompts";
 import { attachHandwritingVisualsToActivities } from "@/lib/vietnamese-handwriting";
-import { attachSgkCropsToActivities } from "@/lib/generation/sgk-crop";
+import { attachSgkCropsToLesson, ensureLessonFitsFirestoreLimit } from "@/lib/generation/sgk-crop";
 import { ensureLessonDigitalCompetencies } from "@/lib/digital-competency";
 import type { SubscriptionPlan } from "@/lib/model-strategy";
 import type {
@@ -242,26 +242,8 @@ export async function assembleStagedLesson(
   );
 
   let processedPeriods = periods;
-  const gradeNum = parseInt(String(input.grade || "").replace(/\D/g, ""), 10) || 1;
-  const resolvedSubject = input.subject || "";
 
-  if (hasSgkImages) {
-    processedPeriods = await Promise.all(
-      periods.map(async (period) => ({
-        ...period,
-        activities: await attachSgkCropsToActivities(
-          period.activities,
-          input.uploadedAssets,
-          {
-            subject: resolvedSubject,
-            grade: gradeNum,
-            lessonType: (period as { lessonType?: string }).lessonType,
-            periodNumber: period.periodNumber,
-          },
-        ),
-      })),
-    );
-  } else if (blueprintArtifact.subjectKind === "vietnamese") {
+  if (!hasSgkImages && blueprintArtifact.subjectKind === "vietnamese") {
     processedPeriods = periods.map((period) => ({
       ...period,
       activities: attachHandwritingVisualsToActivities(
@@ -341,7 +323,11 @@ export async function assembleStagedLesson(
     },
   };
 
-  const finalLesson = ensureLessonDigitalCompetencies(input, lesson);
+  const withDigital = ensureLessonDigitalCompetencies(input, lesson);
+  const withSgkCrops = hasSgkImages
+    ? await attachSgkCropsToLesson(withDigital, input, { preferCropUrl: true })
+    : withDigital;
+  const finalLesson = await ensureLessonFitsFirestoreLimit(withSgkCrops, 760_000);
 
   return {
     subjectKind: blueprintArtifact.subjectKind,

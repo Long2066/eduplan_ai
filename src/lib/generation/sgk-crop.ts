@@ -61,7 +61,51 @@ export type AttachSgkCropOptions = {
   paddingPercent?: number;
   maxWidth?: number;
   maxVisualBytes?: number;
+  preferCropUrl?: boolean;
 };
+
+function toNormalizedBoxTuple(box: NormalizedBoundingBox | [number, number, number, number]): [number, number, number, number] {
+  const raw = Array.isArray(box) ? box : [box.ymin, box.xmin, box.ymax, box.xmax];
+  const isUnitScale = raw.every((n) => Number.isFinite(n) && n >= 0 && n <= 1);
+  return raw.map((n) => {
+    const scaled = isUnitScale ? n * 1000 : n;
+    return Math.max(0, Math.min(1000, Math.round(scaled)));
+  }) as [number, number, number, number];
+}
+
+export function buildTaphuanCropUrl(
+  bookKey: string,
+  page: number,
+  box: NormalizedBoundingBox | [number, number, number, number],
+  paddingPercent = 0.06,
+  maxWidth = 1600,
+): string {
+  const safeBox = toNormalizedBoxTuple(box).join(",");
+  const safePad = Math.max(0, Math.min(0.25, Number(paddingPercent.toFixed(3))));
+  const safeMw = Math.max(320, Math.min(2000, Math.round(maxWidth)));
+  const params = new URLSearchParams({
+    bookKey,
+    page: String(Math.floor(page)),
+    box: safeBox,
+    pad: String(safePad),
+    mw: String(safeMw),
+  });
+  return `/api/taphuan/crop?${params.toString()}`;
+}
+
+function estimateCropDimensions(
+  box: NormalizedBoundingBox | [number, number, number, number],
+  maxWidth = 1600,
+): { widthPx: number; heightPx: number } {
+  const [ymin, xmin, ymax, xmax] = toNormalizedBoxTuple(box);
+  // Standard Vietnamese textbook page aspect ratio ~ 17:24 (width:height ≈ 0.708)
+  const relW = Math.max(40, xmax - xmin) * 0.708;
+  const relH = Math.max(40, ymax - ymin);
+  const ratio = relH / relW;
+  const widthPx = Math.min(maxWidth, 1200);
+  const heightPx = Math.max(160, Math.min(1600, Math.round(widthPx * ratio)));
+  return { widthPx, heightPx };
+}
 
 const MAX_AUTO_HYDRATED_SGK_PAGES = 10;
 const MAX_VISUAL_DETECTION_CACHE = 256;
@@ -1262,6 +1306,39 @@ export async function attachSgkCropsToActivities(
       : totalBudgetBytes;
 
     for (const plan of plannedCrops) {
+      const canUseCatalogCropUrl = Boolean(
+        options.preferCropUrl
+        && plan.targetAsset.taphuanBookKey
+        && typeof plan.targetAsset.taphuanPage === "number"
+        && plan.targetAsset.taphuanPage > 0
+        && getTaphuanBookByKey(plan.targetAsset.taphuanBookKey),
+      );
+
+      if (canUseCatalogCropUrl) {
+        const cropUrl = buildTaphuanCropUrl(
+          plan.targetAsset.taphuanBookKey!,
+          plan.targetAsset.taphuanPage!,
+          plan.targetBox,
+          options.paddingPercent ?? 0.06,
+          options.maxWidth ?? 1600,
+        );
+        const dims = estimateCropDimensions(plan.targetBox, options.maxWidth ?? 1600);
+        usedVisualKeys.add(plan.sig);
+        const act = updatedActivities[plan.activityIndex]!;
+        const visual: LessonActivityVisual = {
+          id: `vis_${act.id || plan.activityIndex}_${Date.now()}`,
+          caption: plan.caption,
+          dataUrl: cropUrl,
+          widthPx: dims.widthPx,
+          heightPx: dims.heightPx,
+          sourcePage: plan.targetAsset.name || `Trang ${plan.targetAsset.taphuanPage}`,
+          alt: plan.caption,
+          targetStepIndex: plan.stepIndex,
+        };
+        act.teacherVisuals = [visual];
+        continue;
+      }
+
       const fetched = await resolveHighResAssetBuffer(plan.targetAsset, grade);
       const source: Buffer | string | undefined = fetched || plan.targetAsset.dataUrl;
       if (!source) continue;
@@ -1305,7 +1382,7 @@ export async function attachSgkCropsToActivities(
 export async function attachSgkCropsToLesson(
   lesson: LessonPlan,
   input: LessonInput,
-  options: { lessonType?: string } = {},
+  options: { lessonType?: string; preferCropUrl?: boolean } = {},
 ): Promise<LessonPlan> {
   const assets = resolveSgkAssetsForInput(input);
   if (!assets.length) return lesson;
@@ -1335,6 +1412,7 @@ export async function attachSgkCropsToLesson(
         totalPeriods: periodCount,
         usedVisualKeys: sharedUsedVisualKeys,
         maxVisualBytes: perPeriodBudget,
+        preferCropUrl: options.preferCropUrl,
       });
       updatedPeriods.push({
         ...period,
@@ -1372,6 +1450,7 @@ export async function attachSgkCropsToLesson(
     totalPeriods: 1,
     usedVisualKeys: sharedUsedVisualKeys,
     maxVisualBytes: safeTotalVisualBytes,
+    preferCropUrl: options.preferCropUrl,
   });
 
   const finalLesson = await ensureLessonFitsFirestoreLimit({

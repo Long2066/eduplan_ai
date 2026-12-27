@@ -9,6 +9,7 @@ import {
   cropImageWithPadding,
   attachSgkCropsToActivities,
   attachSgkCropsToLesson,
+  buildTaphuanCropUrl,
   resolveSgkAssetsForInput,
   STANDARD_GRADE1_REGIONS,
   ensureAssetDataUrl,
@@ -826,5 +827,102 @@ describe("SGK image auto-crop and embed in Teacher column", () => {
     const zip = await JSZip.loadAsync(docxBuf);
     const mediaFiles = Object.keys(zip.files).filter((name) => name.startsWith("word/media/"));
     expect(mediaFiles.length).toBeGreaterThanOrEqual(4);
+  }, 25_000);
+
+  it("emits ultra-lightweight /api/taphuan/crop URLs when preferCropUrl is enabled so 4-period 9-page lessons stay tiny (< 30 KB)", async () => {
+    const cropUrl = buildTaphuanCropUrl("lop-5-mi-thuat", 40, [80, 60, 520, 940], 0.06, 1600);
+    expect(cropUrl).toContain("/api/taphuan/crop?");
+    expect(cropUrl).toContain("bookKey=lop-5-mi-thuat");
+    expect(cropUrl).toContain("page=40");
+    expect(cropUrl).toContain("box=80%2C60%2C520%2C940");
+    expect(cropUrl).toContain("mw=1600");
+
+    const testSvg = Buffer.from('<svg width="400" height="560"><rect width="400" height="560" fill="#f8fafc"/></svg>');
+    const buf = await sharp(testSvg).jpeg({ quality: 80 }).toBuffer();
+    const tinyDataUrl = `data:image/jpeg;base64,${buf.toString("base64")}`;
+
+    const assets: UploadedAsset[] = Array.from({ length: 9 }, (_, i) => ({
+      id: `mt5_p${40 + i}`,
+      name: `lop-5-mi-thuat-trang-${40 + i}.jpg`,
+      type: "image",
+      mimeType: "image/jpeg",
+      taphuanBookKey: "lop-5-mi-thuat",
+      taphuanPage: 40 + i,
+      dataUrl: tinyDataUrl,
+    }));
+
+    const mkPeriod = (num: number) => ({
+      periodNumber: num,
+      focus: `Tiết ${num}: Quan sát và thực hành tranh cảnh sắc quê hương`,
+      activities: [
+        {
+          id: `mt_p${num}_a1`,
+          phase: "Khám phá",
+          title: `Khám phá: Quan sát tranh phong cảnh quê hương (Tiết ${num})`,
+          objective: "Nhận biết bố cục và màu sắc tranh phong cảnh",
+          durationMinutes: 15,
+          teacherActions: ["GV chiếu tranh minh họa SGK và yêu cầu HS quan sát màu sắc, bố cục."],
+          studentActions: ["HS quan sát tranh SGK và trả lời câu hỏi."],
+        },
+      ],
+    });
+
+    const lesson = {
+      generalInfo: {
+        subject: "Mĩ thuật",
+        grade: "Lớp 5",
+        lessonTitle: "Cảnh sắc quê hương",
+        book: "Kết nối tri thức",
+        periods: 4,
+        duration: 35,
+      },
+      outcomes: {
+        knowledgeAndSkills: ["Vẽ được tranh cảnh sắc quê hương"],
+        generalCompetencies: ["Tự chủ và tự học"],
+        specificCompetencies: ["Quan sát và nhận thức thẩm mĩ"],
+        qualities: ["Yêu nước"],
+      },
+      materials: { teacher: ["SGK Mĩ thuật 5"], students: ["Giấy vẽ, màu vẽ"] },
+      activities: [],
+      periodPlans: [mkPeriod(1), mkPeriod(2), mkPeriod(3), mkPeriod(4)],
+      assessment: { criteria: [], evidence: [], comments: [] },
+      adjustments: { suitablePoints: [], pointsToAdjust: [], nextLessonDirection: [] },
+      contextFit: { notes: [] },
+      meta: { style: "Dạy thật trên lớp", modelUsed: "test", createdAt: new Date().toISOString() },
+    } as LessonPlan;
+
+    const withUrls = await attachSgkCropsToLesson(
+      lesson,
+      {
+        subject: "Mĩ thuật",
+        grade: "Lớp 5",
+        lessonTitle: "Cảnh sắc quê hương",
+        book: "Kết nối tri thức",
+        bookVolume: "auto",
+        periods: 4,
+        duration: 35,
+        hometownProvince: "auto",
+        localityNote: "",
+        studentProfile: "auto",
+        teachingEnvironment: "auto",
+        facilities: "auto",
+        style: "Dạy thật trên lớp",
+        specialRequest: "",
+        allowAiInference: true,
+        uploadedAssets: assets,
+      },
+      { preferCropUrl: true },
+    );
+
+    const allVisuals = (withUrls.periodPlans || []).flatMap((p) =>
+      p.activities.flatMap((a) => a.teacherVisuals || []),
+    );
+    expect(allVisuals.length).toBeGreaterThanOrEqual(4);
+    for (const vis of allVisuals) {
+      expect(vis.dataUrl).toMatch(/^\/api\/taphuan\/crop\?/);
+    }
+    expect(withUrls.activities.some((a) => a.teacherVisuals && a.teacherVisuals.length > 0)).toBe(false);
+    // Whole 4-period 9-page lesson with 4+ 4K crop links fits in < 30 KB (vs 921,600 B Firestore cap!)
+    expect(Buffer.byteLength(JSON.stringify(withUrls), "utf8")).toBeLessThan(30_000);
   }, 25_000);
 });

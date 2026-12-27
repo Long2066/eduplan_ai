@@ -18,7 +18,7 @@ import { ensureNonEmptyOutcomes, sanitizeMaterials } from "@/lib/lesson-format";
 import { sanitizeNaturalSocialSourceInventoryForLesson } from "@/lib/natural-social-source-inventory";
 import { bookContext } from "@/lib/subject-prompts";
 import { attachHandwritingVisualsToActivities } from "@/lib/vietnamese-handwriting";
-import { attachSgkCropsToActivities } from "@/lib/generation/sgk-crop";
+import { attachSgkCropsToActivities, ensureLessonFitsFirestoreLimit } from "@/lib/generation/sgk-crop";
 import { ensureLessonDigitalCompetencies } from "@/lib/digital-competency";
 import { normalizeMathContentDeep } from "@/lib/math-content";
 import {
@@ -542,6 +542,8 @@ export async function assembleStagedSections(
           grade: gradeNum,
           lessonType: pBpArt.periodBlueprint.lessonType,
           periodNumber: pBpArt.periodNumber,
+          totalPeriods: expectedPeriods,
+          preferCropUrl: true,
         },
       );
     } else if (subjectKind === "vietnamese") {
@@ -771,9 +773,10 @@ export async function assembleStagedSections(
       balanceAndNormalizePhaseActivity(act, phaseNames[idx % 4] || "practice", subjectKind),
     );
   }
-  const finalLesson = subjectKind === "math"
+  const normalizedLesson = subjectKind === "math"
     ? normalizeMathContentDeep(digitalEnriched)
     : digitalEnriched;
+  const finalLesson = await ensureLessonFitsFirestoreLimit(normalizedLesson, 760_000);
 
   const syncedPeriodArtifacts = periodArtifacts.map((art, index) => ({
     ...art,

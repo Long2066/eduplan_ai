@@ -3366,6 +3366,7 @@ async function generateLesson(input: LessonInput, ocrText: string, strategy: Pla
   }
   const lessonWithVisuals = await attachSgkCropsToLesson(repaired.lesson, input, {
     lessonType: repaired.pedagogyAudit?.lessonType,
+    preferCropUrl: true,
   });
   return {
     ...repaired,
