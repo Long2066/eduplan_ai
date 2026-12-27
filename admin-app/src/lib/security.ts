@@ -235,14 +235,16 @@ export function aggregateSecurityDashboard(input: AggregateSecurityInput): Secur
     for (const uid of uids) duplicateGroupsByUid.set(uid, (duplicateGroupsByUid.get(uid) || 0) + 1);
   }
 
-  const normalizedEvents = input.events.map((event) => ({
-    ...event,
-    reviewStatus: normalizeSecurityEventStatus(event.reviewStatus),
-    ipHash: event.ipHash ? securityHashPreview(event.ipHash) : "—",
-  }));
+  const normalizedEvents = input.events
+    .filter((event) => event.type !== "ip_account_limit")
+    .map((event) => ({
+      ...event,
+      reviewStatus: normalizeSecurityEventStatus(event.reviewStatus),
+      ipHash: event.ipHash ? securityHashPreview(event.ipHash) : "—",
+    }));
   const openEventsByUid = new Map<string, number>();
   for (const event of input.events) {
-    if (normalizeSecurityEventStatus(event.reviewStatus) === "open") {
+    if (event.type !== "ip_account_limit" && normalizeSecurityEventStatus(event.reviewStatus) === "open") {
       openEventsByUid.set(event.uid, (openEventsByUid.get(event.uid) || 0) + 1);
     }
   }
@@ -274,12 +276,6 @@ export function aggregateSecurityDashboard(input: AggregateSecurityInput): Secur
       };
       const duplicateGroupCount = duplicateGroupsByUid.get(user.uid) || 0;
       const openEventCount = openEventsByUid.get(user.uid) || 0;
-      const maxCluster = Math.max(0, ...ipHashes.map((hash) => accessesByIp.get(hash)?.filter((row) => accountIsActiveFreeTrial(userByUid.get(row.uid))).length || 0));
-      if (maxCluster >= 3) reasons.push(riskReason("ip_cluster_accounts", 45, "Cụm IP nhiều tài khoản", `${maxCluster} tài khoản Free/Trial đang hoạt động trong cùng cụm.`));
-      else if (maxCluster >= 2) reasons.push(riskReason("ip_cluster_accounts", 22, "IP dùng chung", `${maxCluster} tài khoản Free/Trial được quan sát trong cùng cụm.`));
-      if (openEventCount > 0) reasons.push(riskReason("ip_limit_event", Math.min(35, 25 + openEventCount * 5), "Có sự kiện giới hạn IP", `${openEventCount} sự kiện chưa xử lý.`));
-      if (ipHashes.length >= 5) reasons.push(riskReason("uid_multiple_ips", 25, "Tài khoản trên nhiều IP", `${ipHashes.length} IP hash đã được quan sát.`));
-      else if (ipHashes.length >= 3) reasons.push(riskReason("uid_multiple_ips", 12, "Tài khoản đổi IP", `${ipHashes.length} IP hash đã được quan sát.`));
       const releaseRate = stats.operationCount ? stats.releasedCount / stats.operationCount : 0;
       if (stats.operationCount >= 5 && releaseRate >= 0.6) reasons.push(riskReason("generation_release_rate", 24, "Tỷ lệ hoàn lượt cao", `${stats.releasedCount}/${stats.operationCount} lượt được hoàn.`));
       else if (stats.operationCount >= 5 && releaseRate >= 0.35) reasons.push(riskReason("generation_release_rate", 12, "Nhiều lượt được hoàn", `${stats.releasedCount}/${stats.operationCount} lượt được hoàn.`));
@@ -289,7 +285,7 @@ export function aggregateSecurityDashboard(input: AggregateSecurityInput): Secur
       if (duplicateGroupCount > 0) reasons.push(riskReason("duplicate_input_across_accounts", Math.min(35, 20 + duplicateGroupCount * 5), "Nội dung trùng giữa tài khoản", `${duplicateGroupCount} nhóm fingerprint xuất hiện trên nhiều UID.`));
 
       let riskScore = reasons.reduce((sum, reason) => sum + reason.weight, 0);
-      if (user.ipLimitOverride || user.planStatus === "paid") riskScore = Math.round(riskScore * 0.35);
+      if (user.planStatus === "paid") riskScore = Math.round(riskScore * 0.35);
       riskScore = Math.min(100, riskScore);
       return {
         ...user,
@@ -303,7 +299,7 @@ export function aggregateSecurityDashboard(input: AggregateSecurityInput): Secur
         openEventCount,
       };
     })
-    .filter((risk) => risk.riskScore > 0 || risk.disabled || risk.ipLimitOverride)
+    .filter((risk) => risk.riskScore > 0 || risk.disabled)
     .sort((a, b) => b.riskScore - a.riskScore || b.operationCount - a.operationCount);
 
   const failedCalls = [...operationStats.values()].reduce((sum, stats) => sum + stats.failedCallCount, 0);
@@ -334,15 +330,15 @@ export function aggregateSecurityDashboard(input: AggregateSecurityInput): Secur
     summary: {
       openEvents: normalizedEvents.filter((event) => event.reviewStatus === "open").length,
       highRiskAccounts: risks.filter((risk) => risk.riskScore >= 50).length,
-      multiAccountIpClusters: ipClusters.filter((cluster) => cluster.activeFreeTrialUids.length >= 2).length,
-      multiIpAccounts: risks.filter((risk) => risk.ipCount >= 3).length,
+      multiAccountIpClusters: 0,
+      multiIpAccounts: 0,
       releasedOperations,
       failedCalls,
       fallbackCalls,
       totalTokens,
     },
     risks,
-    ipClusters: ipClusters.filter((cluster) => cluster.uids.length >= 2).slice(0, 100),
+    ipClusters: [],
     duplicateGroups: duplicateGroups.sort((a, b) => b.uids.length - a.uids.length || b.operationCount - a.operationCount).slice(0, 100),
     events: normalizedEvents.sort((a, b) => timestamp(b.createdAt) - timestamp(a.createdAt)).slice(0, 200),
   };

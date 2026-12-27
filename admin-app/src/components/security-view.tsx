@@ -129,7 +129,6 @@ export function SecurityView({
       <section className="grid security-stats-grid">
         <article className="card security-stat critical"><span>Sự kiện đang mở</span><strong>{formatNumber(data.summary.openEvents)}</strong><small>Cần admin xem xét</small></article>
         <article className="card security-stat high"><span>Tài khoản rủi ro cao</span><strong>{formatNumber(data.summary.highRiskAccounts)}</strong><small>Score từ 50 điểm</small></article>
-        <article className="card security-stat medium"><span>Cụm IP nhiều tài khoản</span><strong>{formatNumber(data.summary.multiAccountIpClusters)}</strong><small>Từ 2 Free/Trial account</small></article>
         <article className="card security-stat"><span>Token volume</span><strong>{formatNumber(data.summary.totalTokens)}</strong><small>Call thành công có usage</small></article>
         <article className="card security-stat"><span>Call lỗi / fallback</span><strong>{formatNumber(data.summary.failedCalls)} / {formatNumber(data.summary.fallbackCalls)}</strong><small>Trong cửa sổ quan sát</small></article>
         <article className="card security-stat"><span>Generation được hoàn</span><strong>{formatNumber(data.summary.releasedOperations)}</strong><small>Không đồng nghĩa gian lận</small></article>
@@ -163,8 +162,8 @@ export function SecurityView({
             <td><span className={`risk-score ${row.riskLevel}`}>{row.riskScore}</span><div className="muted">{riskLabels[row.riskLevel]}</div></td>
             <td><div className="risk-reasons">{row.reasons.slice(0, 3).map((reason) => <span key={reason.code} title={reason.detail}>{reason.label} +{reason.weight}</span>)}</div></td>
             <td><strong>{formatNumber(row.operationCount)}</strong><div className="muted">Hoàn {row.releasedCount} · lỗi call {row.failedCallCount}</div></td>
-            <td><div className="risk-reasons">{row.disabled ? <span className="danger">Đã khóa</span> : null}{row.ipLimitOverride ? <span className="success">Ngoại lệ IP</span> : null}{!row.disabled && !row.ipLimitOverride ? <span>Bình thường</span> : null}</div></td>
-            <td><div className="security-row-actions"><button className="button secondary" disabled={Boolean(busy)} onClick={() => void run(`override:${row.uid}`, () => onSetIpOverride(row.uid, !row.ipLimitOverride))}>{row.ipLimitOverride ? "Bỏ ngoại lệ" : "Cho ngoại lệ"}</button><button className={row.disabled ? "button secondary" : "button danger"} disabled={Boolean(busy)} onClick={() => void changeBlocked(row, !row.disabled)}>{row.disabled ? "Mở khóa" : "Khóa"}</button></div></td>
+            <td><div className="risk-reasons">{row.disabled ? <span className="danger">Đã khóa</span> : <span>Bình thường</span>}</div></td>
+            <td><div className="security-row-actions"><button className={row.disabled ? "button secondary" : "button danger"} disabled={Boolean(busy)} onClick={() => void changeBlocked(row, !row.disabled)}>{row.disabled ? "Mở khóa" : "Khóa"}</button></div></td>
           </tr>)}
           {!risks.length ? <tr><td colSpan={6}><div className="empty-state">Không có tài khoản phù hợp bộ lọc.</div></td></tr> : null}
         </tbody></table></div>
@@ -177,10 +176,10 @@ export function SecurityView({
         {selected.ipHashes.length ? <p className="muted">IP hash rút gọn: {selected.ipHashes.join(", ")}</p> : null}
       </section> : null}
 
-      <div className="security-two-column">
-        <section className="card"><div className="section-title-row"><div><div className="eyebrow">IP clusters</div><h2>Cụm IP hash</h2></div></div><div className="security-cluster-list">{data.ipClusters.map((cluster) => <article key={cluster.key}><div><strong>{cluster.ipHashPreview}</strong><span>{cluster.uids.length} UID · {cluster.activeFreeTrialUids.length} Free/Trial đang hoạt động</span></div><small>Lần cuối {formatTime(cluster.lastSeenAt)}</small></article>)}{!data.ipClusters.length ? <div className="empty-state">Chưa có cụm từ 2 tài khoản.</div> : null}</div></section>
-        <section className="card"><div className="section-title-row"><div><div className="eyebrow">Duplicate input</div><h2>Nội dung trùng nhiều UID</h2></div></div><div className="security-cluster-list">{data.duplicateGroups.map((group) => <article key={group.key}><div><strong>{group.fingerprintPreview}</strong><span>{group.uids.length} UID · {group.operationCount} operation</span></div><small>Lần cuối {formatTime(group.lastSeenAt)}</small></article>)}{!data.duplicateGroups.length ? <div className="empty-state">Chưa có fingerprint trùng giữa nhiều UID.</div> : null}</div></section>
-      </div>
+      <section className="card">
+        <div className="section-title-row"><div><div className="eyebrow">Duplicate input</div><h2>Nội dung trùng nhiều UID</h2></div></div>
+        <div className="security-cluster-list">{data.duplicateGroups.map((group) => <article key={group.key}><div><strong>{group.fingerprintPreview}</strong><span>{group.uids.length} UID · {group.operationCount} operation</span></div><small>Lần cuối {formatTime(group.lastSeenAt)}</small></article>)}{!data.duplicateGroups.length ? <div className="empty-state">Chưa có fingerprint trùng giữa nhiều UID.</div> : null}</div>
+      </section>
 
       <section className="card">
         <div className="section-title-row"><div><div className="eyebrow">Security events</div><h2>Nhật ký điều tra</h2></div><select className="select security-event-filter" value={eventStatus} onChange={(event) => setEventStatus(event.target.value)}><option value="open">Đang mở</option><option value="reviewed">Đã xử lý</option><option value="dismissed">False positive</option><option value="all">Tất cả</option></select></div>
