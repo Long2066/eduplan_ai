@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { accountBlockedMessage } from "@/lib/account-block";
 import { SESSION_COOKIE_NAME, ensureUserProfile } from "@/lib/auth-server";
 import { getFirebaseAdminAuth, getFirebaseDb } from "@/lib/firebase-admin";
-import { enforceFreeTrialIpLimit, IP_ACCOUNT_LIMIT_MESSAGE } from "@/lib/ip-abuse-policy";
+import {
+  clearLegacyIpLimitBlockIfDisabled,
+  enforceFreeTrialIpLimit,
+  IP_ACCOUNT_LIMIT_MESSAGE,
+} from "@/lib/ip-abuse-policy";
 import { cookies } from "next/headers";
 
 const SESSION_EXPIRES_IN = 5 * 24 * 60 * 60 * 1000;
@@ -31,7 +35,11 @@ export async function POST(request: Request) {
     const auth = getFirebaseAdminAuth();
     const decoded = await auth.verifyIdToken(idToken);
     const profile = await ensureUserProfile(decoded);
-    if (Boolean(profile.disabled)) {
+    const unlockedLegacyIpBlock = await clearLegacyIpLimitBlockIfDisabled(
+      decoded.uid,
+      profile as Record<string, unknown>,
+    );
+    if (Boolean(profile.disabled) && !unlockedLegacyIpBlock) {
       await clearSessionCookieLocal();
       return NextResponse.json(
         {

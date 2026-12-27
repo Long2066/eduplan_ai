@@ -11,6 +11,34 @@ export const IP_ACCOUNT_LIMIT_MESSAGE = "Bạn đang sử dụng quá nhiều t�
 const FREE_TRIAL_IP_ACCOUNT_LIMIT = 2;
 const MAX_IP_CLUSTER_READS = 50;
 
+/**
+ * Tạm thời tắt tự động khóa tài khoản theo IP mạng (tránh khóa oan giáo viên dùng chung Wi-Fi trường học / tập huấn).
+ * Có thể bật lại khi cần bằng biến môi trường ENABLE_IP_ACCOUNT_AUTO_BLOCK=true.
+ */
+export function isIpAutoBlockEnabled(): boolean {
+  return process.env.ENABLE_IP_ACCOUNT_AUTO_BLOCK === "true";
+}
+
+export async function clearLegacyIpLimitBlockIfDisabled(
+  uid: string,
+  profile: Record<string, unknown>,
+): Promise<boolean> {
+  if (isIpAutoBlockEnabled()) return false;
+  if (!profile.disabled || profile.blockedReason !== "ip_account_limit") return false;
+  const now = new Date();
+  await getFirebaseDb().collection("users").doc(uid).set(
+    {
+      disabled: false,
+      blockedReason: "",
+      blockedReasonDetail: "",
+      blockedAt: null,
+      updatedAt: now,
+    },
+    { merge: true },
+  );
+  return true;
+}
+
 function accessDocId(ipHash: string, uid: string) {
   return createHash("sha256").update(`${ipHash}:${uid}`).digest("hex");
 }
@@ -27,13 +55,30 @@ function isActiveFreeTrialProfile(profile: Record<string, unknown>) {
 
 export async function enforceFreeTrialIpLimit(request: Request, uid: string) {
   const db = getFirebaseDb();
-  const auth = getFirebaseAdminAuth();
   const profileRef = db.collection("users").doc(uid);
+  const ipHash = requestIpHash(request);
+  const now = new Date();
+
+  if (!isIpAutoBlockEnabled()) {
+    // Chỉ ghi nhận thời điểm đăng nhập & IP phục vụ quan sát trên Admin, tuyệt đối không khóa tài khoản theo IP mạng.
+    const updates: Record<string, unknown> = {
+      lastLoginAt: now,
+      updatedAt: now,
+      securitySchemaVersion: SECURITY_SCHEMA_VERSION,
+      ...(ipHash ? { lastLoginIpHash: ipHash } : {}),
+    };
+    await profileRef.set(updates, { merge: true }).catch(() => undefined);
+    if (ipHash) {
+      await touchFreeTrialIpAccess(ipHash, uid).catch(() => undefined);
+    }
+    return;
+  }
+
+  const auth = getFirebaseAdminAuth();
   const profileSnapshot = await profileRef.get();
   const profile = profileSnapshot.data() || {};
   if (isExemptProfile(profile)) return;
 
-  const ipHash = requestIpHash(request);
   if (!ipHash) return;
 
   const accessCollection = db.collection("freeTrialIpAccess");
@@ -54,7 +99,6 @@ export async function enforceFreeTrialIpLimit(request: Request, uid: string) {
     .filter((snapshot) => snapshot.exists && isActiveFreeTrialProfile(snapshot.data() || {}))
     .map((snapshot) => snapshot.id);
   const blocked = activeFreeTrialUids.length >= FREE_TRIAL_IP_ACCOUNT_LIMIT;
-  const now = new Date();
   const eventRef = blocked ? db.collection("securityEvents").doc() : null;
 
   // The transaction validates the current profile state and writes the decision as

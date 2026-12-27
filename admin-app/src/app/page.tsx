@@ -1902,25 +1902,11 @@ export default function AdminPage() {
                               Xác minh
                             </button>
                           ) : null}
-                          {user.blockedReason === "ip_account_limit" ? (
-                            <span className="muted" title={user.lastLoginIpHash}>Giới hạn 2 tài khoản/IP · {user.lastLoginIpHash.slice(0, 10)}…</span>
-                          ) : null}
                           {user.disabled && user.blockedReasonDetail ? (
                             <div className="block-reason" title={user.blockedReasonDetail}>
                               <strong>Lý do khóa:</strong> {user.blockedReasonDetail}
                             </div>
                           ) : null}
-                          <label className="muted" title="Cho phép tài khoản này bỏ qua giới hạn Miễn phí/Trải nghiệm theo IP">
-                            <input
-                              type="checkbox"
-                              checked={user.ipLimitOverride}
-                              onChange={(event) => {
-                                const next = { ...user, ipLimitOverride: event.target.checked };
-                                setUsers(users.map((item) => item.uid === user.uid ? next : item));
-                                void saveUser(next);
-                              }}
-                            /> Ngoại lệ IP
-                          </label>
                         </div>
                       </td>
                       <td>
