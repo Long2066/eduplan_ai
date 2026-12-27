@@ -4,6 +4,7 @@ import { getTaphuanBookByKey, taphuanCatalog } from "@/lib/taphuan-catalog";
 import { findMatchingLessonEntry } from "@/lib/taphuan-lesson-index";
 import { fetchTaphuanReaderPages, fetchTaphuanPageBuffer } from "@/lib/taphuan-reader";
 import { getCachedAiGatewaySettings } from "@/lib/model-strategy";
+import { pickPoolApiKey } from "@shared/ai-key-pool";
 import { remainingGenerationMs } from "@/lib/generation/runtime";
 import type {
   DetectedVisualBox,
@@ -655,8 +656,8 @@ export async function detectVisualElementsWithAi(
   try {
     const gateway = getCachedAiGatewaySettings();
     const useGateway = gateway.enabled && Boolean(gateway.baseUrl) && gateway.routingMode !== "openai_only";
-    const gatewayKey = gateway.apiKey || process.env.NINEROUTER_API_KEY || "";
-    const openAiKey = gateway.openaiApiKey || process.env.OPENAI_API_KEY || "";
+    const gatewayKey = pickPoolApiKey("gateway", gateway.apiKey || process.env.NINEROUTER_API_KEY || "");
+    const openAiKey = pickPoolApiKey("openai", gateway.openaiApiKey || process.env.OPENAI_API_KEY || "");
     const apiKey = useGateway ? gatewayKey : openAiKey;
 
     if (!apiKey) {

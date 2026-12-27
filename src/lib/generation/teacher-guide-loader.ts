@@ -4,6 +4,7 @@ import { getTaphuanBookByKey } from "@/lib/taphuan-catalog";
 import { findMatchingLessonEntry, type TaphuanLessonEntry } from "@/lib/taphuan-lesson-index";
 import { fetchTaphuanPageBuffer, fetchTaphuanReaderPages } from "@/lib/taphuan-reader";
 import { runOpenAiOcrAsset } from "@/lib/generation/ocr";
+import { readCachedCatalogOcrText } from "@/lib/vietnamese-source-inventory-store";
 import type { SubscriptionPlan } from "@/lib/model-strategy";
 import type { LessonInput, UploadedAsset } from "@/types/lesson";
 
@@ -112,91 +113,126 @@ export async function loadTeacherGuideContextForLesson(
   }
 
   try {
-    const allSgvUrls = await withinBudget(
-      fetchTaphuanReaderPages(book.sgvReaderUrl, sgvController.signal),
-    );
-    const validPages = lesson.sgvPages
-      .filter((p) => Number.isInteger(p) && p >= 1 && p <= allSgvUrls.length)
+    const requestedPages = lesson.sgvPages
+      .filter((p) => Number.isInteger(p) && p >= 1)
       .slice(0, MAX_SGV_PAGES_PER_LESSON);
-
-    if (!validPages.length) return null;
+    if (!requestedPages.length) return null;
 
     const sgvTitle = book.sgvTitle || `SGV ${book.subject} ${book.grade}`;
-    const settled = await withinBudget(
-      Promise.allSettled(
-        validPages.map((pageNumber, idx) =>
-          buildSgvUploadedAsset(
-            book.key,
-            sgvTitle,
-            pageNumber,
-            allSgvUrls[pageNumber - 1]!,
-            idx + 1,
-            sgvController.signal,
-          ),
-        ),
-      ),
-    );
 
-    const sgvAssets = settled.flatMap((result, idx) => {
-      if (result.status === "fulfilled") return [result.value];
-      console.warn(
-        `[teacher-guide-loader] Bỏ qua trang SGV ${validPages[idx]} do lỗi tải ảnh:`,
-        result.reason instanceof Error ? result.reason.message : result.reason,
+    // Fast path: kiểm tra cache dùng chung (bookKey + page + sgv) trên Firestore trước để tránh tải ảnh từ taphuan
+    const cachedByPage = new Map<number, string>();
+    if (process.env.LESSON_SOURCE_CACHE_ENABLED !== "false") {
+      await Promise.all(
+        requestedPages.map(async (pageNumber) => {
+          try {
+            const cached = await readCachedCatalogOcrText(book.key, pageNumber, "sgv");
+            if (cached) cachedByPage.set(pageNumber, cached);
+          } catch {
+            // Bỏ qua lỗi đọc cache, tải trang bình thường
+          }
+        }),
       );
+    }
+
+    const missingPages = requestedPages.filter((p) => !cachedByPage.has(p));
+    const newlyOcrByPage = new Map<number, { text: string; cacheHit: boolean }>();
+
+    if (missingPages.length > 0) {
+      const allSgvUrls = await withinBudget(
+        fetchTaphuanReaderPages(book.sgvReaderUrl, sgvController.signal),
+      );
+      const validMissingPages = missingPages.filter((p) => p <= allSgvUrls.length);
+
+      if (validMissingPages.length > 0) {
+        const settled = await withinBudget(
+          Promise.allSettled(
+            validMissingPages.map((pageNumber, idx) =>
+              buildSgvUploadedAsset(
+                book.key,
+                sgvTitle,
+                pageNumber,
+                allSgvUrls[pageNumber - 1]!,
+                idx + 1,
+                sgvController.signal,
+              ),
+            ),
+          ),
+        );
+
+        const sgvAssets = settled.flatMap((result, idx) => {
+          if (result.status === "fulfilled") return [result.value];
+          console.warn(
+            `[teacher-guide-loader] Bỏ qua trang SGV ${validMissingPages[idx]} do lỗi tải ảnh:`,
+            result.reason instanceof Error ? result.reason.message : result.reason,
+          );
+          return [];
+        });
+
+        if (sgvAssets.length > 0) {
+          const ocrResults: Array<Awaited<ReturnType<typeof runOpenAiOcrAsset>> | null> = new Array(sgvAssets.length).fill(null);
+          const maxSgvConcurrency = 3;
+          let nextSgvIdx = 0;
+
+          const workerPromise = Promise.all(
+            Array.from({ length: Math.min(maxSgvConcurrency, sgvAssets.length) }, async () => {
+              while (!sgvController.signal.aborted) {
+                const remainingBudgetMs = deadlineAt - Date.now();
+                if (remainingBudgetMs < 3_000) break;
+                const idx = nextSgvIdx;
+                nextSgvIdx += 1;
+                if (idx >= sgvAssets.length) break;
+                try {
+                  ocrResults[idx] = await runOpenAiOcrAsset(sgvAssets[idx]!, idx, sgvAssets.length, plan, {
+                    requestTimeoutMs: Math.min(PER_SGV_PAGE_TIMEOUT_MS, remainingBudgetMs),
+                    signal: sgvController.signal,
+                  });
+                } catch (pageErr) {
+                  if (!sgvController.signal.aborted) {
+                    console.warn(
+                      `[teacher-guide-loader] Bỏ qua trang SGV ${sgvAssets[idx]?.taphuanPage} do quá thời gian/lỗi tạm thời:`,
+                      pageErr instanceof Error ? pageErr.message : pageErr,
+                    );
+                  }
+                }
+              }
+            }),
+          );
+
+          let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            workerPromise,
+            new Promise<void>((resolve) => {
+              budgetTimer = setTimeout(() => {
+                sgvController.abort(new Error("SGV_TIMEOUT"));
+                resolve();
+              }, Math.max(0, deadlineAt - Date.now()));
+            }),
+          ]).finally(() => {
+            if (budgetTimer) clearTimeout(budgetTimer);
+          });
+
+          ocrResults.forEach((res, idx) => {
+            const page = sgvAssets[idx]?.taphuanPage;
+            if (res && page) {
+              newlyOcrByPage.set(page, { text: res.text, cacheHit: res.cacheHit });
+            }
+          });
+        }
+      }
+    }
+
+    const completedEntries = requestedPages.flatMap((page) => {
+      const fromCache = cachedByPage.get(page);
+      if (fromCache) return [{ page, text: fromCache, cacheHit: true }];
+      const fresh = newlyOcrByPage.get(page);
+      if (fresh) return [{ page, text: fresh.text, cacheHit: fresh.cacheHit }];
       return [];
     });
 
-    if (!sgvAssets.length) return null;
-
-    const ocrResults: Array<Awaited<ReturnType<typeof runOpenAiOcrAsset>> | null> = new Array(sgvAssets.length).fill(null);
-    const maxSgvConcurrency = 3;
-    let nextSgvIdx = 0;
-
-    const workerPromise = Promise.all(
-      Array.from({ length: Math.min(maxSgvConcurrency, sgvAssets.length) }, async () => {
-        while (!sgvController.signal.aborted) {
-          const remainingBudgetMs = deadlineAt - Date.now();
-          if (remainingBudgetMs < 3_000) break;
-          const idx = nextSgvIdx;
-          nextSgvIdx += 1;
-          if (idx >= sgvAssets.length) break;
-          try {
-            ocrResults[idx] = await runOpenAiOcrAsset(sgvAssets[idx]!, idx, sgvAssets.length, plan, {
-              requestTimeoutMs: Math.min(PER_SGV_PAGE_TIMEOUT_MS, remainingBudgetMs),
-              signal: sgvController.signal,
-            });
-          } catch (pageErr) {
-            if (!sgvController.signal.aborted) {
-              console.warn(
-                `[teacher-guide-loader] Bỏ qua trang SGV ${sgvAssets[idx]?.taphuanPage} do quá thời gian/lỗi tạm thời:`,
-                pageErr instanceof Error ? pageErr.message : pageErr,
-              );
-            }
-          }
-        }
-      }),
-    );
-
-    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      workerPromise,
-      new Promise<void>((resolve) => {
-        budgetTimer = setTimeout(() => {
-          sgvController.abort(new Error("SGV_TIMEOUT"));
-          resolve();
-        }, Math.max(0, deadlineAt - Date.now()));
-      }),
-    ]).finally(() => {
-      if (budgetTimer) clearTimeout(budgetTimer);
-    });
-
-    const completedEntries = ocrResults.flatMap((res, idx) =>
-      res ? [{ res, page: sgvAssets[idx]!.taphuanPage! }] : [],
-    );
-
     const combinedText = completedEntries
-      .map(({ res, page }) => {
-        const clean = res.text.trim();
+      .map(({ text, page }) => {
+        const clean = text.trim();
         return clean ? `[SGV Trang ${page}]\n${clean}` : "";
       })
       .filter(Boolean)
@@ -211,8 +247,8 @@ export async function loadTeacherGuideContextForLesson(
       sgvTitle,
       sgvPages: completedEntries.map((e) => e.page),
       text: combinedText,
-      cacheHitCount: completedEntries.filter((e) => e.res.cacheHit).length,
-      cacheMissCount: completedEntries.filter((e) => !e.res.cacheHit).length,
+      cacheHitCount: completedEntries.filter((e) => e.cacheHit).length,
+      cacheMissCount: completedEntries.filter((e) => !e.cacheHit).length,
     };
   } catch (error) {
     console.warn(

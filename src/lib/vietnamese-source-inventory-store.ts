@@ -23,6 +23,9 @@ type OcrCacheRecord = {
   model: string;
   assetName?: string;
   mimeType?: string;
+  taphuanBookKey?: string;
+  taphuanPage?: number;
+  sourceKind?: "sgk" | "sgv";
   createdAt?: Date;
   updatedAt?: Date;
   lastUsedAt?: Date;
@@ -49,9 +52,32 @@ function ocrCacheDocId(assetHash: string) {
   return `sha_${assetHash}`;
 }
 
-export async function readCachedOcrText(assetHash: string): Promise<string | null> {
-  if (!cacheEnabled() || !assetHash) return null;
-  const ref = getFirebaseDb().collection(OCR_CACHE_COLLECTION).doc(ocrCacheDocId(assetHash));
+export function inferCatalogOcrSourceKind(asset: Pick<UploadedAsset, "id" | "name">): "sgk" | "sgv" {
+  const id = String(asset.id || "").toLowerCase();
+  const name = String(asset.name || "").toLowerCase();
+  if (id.startsWith("sgv-") || id.startsWith("sgv_") || /\bsgv\b/.test(name)) {
+    return "sgv";
+  }
+  return "sgk";
+}
+
+export function catalogOcrCacheDocId(
+  bookKey: string,
+  page: number,
+  kind: "sgk" | "sgv" = "sgk",
+): string | null {
+  const cleanBook = String(bookKey || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const cleanPage = Math.floor(Number(page));
+  if (!cleanBook || !Number.isFinite(cleanPage) || cleanPage <= 0) return null;
+  return `cat_${kind}_${cleanBook}_p${cleanPage}`;
+}
+
+async function readOcrDocById(docId: string): Promise<string | null> {
+  const ref = getFirebaseDb().collection(OCR_CACHE_COLLECTION).doc(docId);
   const snapshot = await ref.get();
   if (!snapshot.exists) return null;
   const data = snapshot.data() as Partial<OcrCacheRecord> | undefined;
@@ -62,24 +88,72 @@ export async function readCachedOcrText(assetHash: string): Promise<string | nul
   return text;
 }
 
+export async function readCachedCatalogOcrText(
+  bookKey: string,
+  page: number,
+  kind: "sgk" | "sgv" = "sgk",
+): Promise<string | null> {
+  if (!cacheEnabled()) return null;
+  const docId = catalogOcrCacheDocId(bookKey, page, kind);
+  if (!docId) return null;
+  return readOcrDocById(docId);
+}
+
+export async function readCachedOcrText(assetHash: string): Promise<string | null> {
+  if (!cacheEnabled() || !assetHash) return null;
+  return readOcrDocById(ocrCacheDocId(assetHash));
+}
+
 export async function saveCachedOcrText(asset: UploadedAsset, text: string, model: string): Promise<void> {
   if (!cacheEnabled()) return;
+  const cleanText = text.trim();
+  if (!cleanText) return;
   const assetHash = hashUploadedAsset(asset);
-  if (!assetHash || !text.trim()) return;
-  const ref = getFirebaseDb().collection(OCR_CACHE_COLLECTION).doc(ocrCacheDocId(assetHash));
+  const kind = inferCatalogOcrSourceKind(asset);
+  const catalogDocId = asset.taphuanBookKey && typeof asset.taphuanPage === "number"
+    ? catalogOcrCacheDocId(asset.taphuanBookKey, asset.taphuanPage, kind)
+    : null;
+  if (!assetHash && !catalogDocId) return;
+
   const now = new Date();
-  const snapshot = await ref.get();
-  await ref.set(stripUndefinedDeep({
+  const basePayload = {
     schemaVersion: OCR_CACHE_SCHEMA_VERSION,
-    assetHash,
-    text: text.trim(),
+    assetHash: assetHash || catalogDocId || "",
+    text: cleanText,
     model,
     assetName: asset.name,
     mimeType: asset.mimeType,
-    createdAt: snapshot.exists ? snapshot.data()?.createdAt : now,
+    taphuanBookKey: asset.taphuanBookKey,
+    taphuanPage: asset.taphuanPage,
+    sourceKind: catalogDocId ? kind : undefined,
     updatedAt: now,
     lastUsedAt: now,
-  } satisfies OcrCacheRecord), { merge: true });
+  };
+
+  const writes: Promise<unknown>[] = [];
+  if (assetHash) {
+    const hashRef = getFirebaseDb().collection(OCR_CACHE_COLLECTION).doc(ocrCacheDocId(assetHash));
+    writes.push(
+      hashRef.get().then((snap) =>
+        hashRef.set(stripUndefinedDeep({
+          ...basePayload,
+          createdAt: snap.exists ? snap.data()?.createdAt : now,
+        } satisfies OcrCacheRecord), { merge: true }),
+      ),
+    );
+  }
+  if (catalogDocId) {
+    const catRef = getFirebaseDb().collection(OCR_CACHE_COLLECTION).doc(catalogDocId);
+    writes.push(
+      catRef.get().then((snap) =>
+        catRef.set(stripUndefinedDeep({
+          ...basePayload,
+          createdAt: snap.exists ? snap.data()?.createdAt : now,
+        } satisfies OcrCacheRecord), { merge: true }),
+      ),
+    );
+  }
+  await Promise.all(writes);
 }
 
 export function hashUploadedAssets(assets: UploadedAsset[]) {

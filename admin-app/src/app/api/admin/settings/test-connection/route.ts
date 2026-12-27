@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { adminError, requireAdmin } from "@/lib/admin-auth";
 import { getFirebaseDb } from "@/lib/firebase-admin";
 import { normalizeAiGatewaySettings } from "@shared/ai-gateway-catalog";
+import { pickPoolApiKey } from "@shared/ai-key-pool";
 import { confirmsBlueImage, makeTestPayload, readableReply, type TestMode } from "./payload";
 
 export const runtime = "nodejs";
@@ -32,7 +33,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: false, error: "Hãy lưu URL và API Key Gateway trước khi kiểm tra." }, { status: 400 });
     }
     const endpoint = type === "gateway" ? `${savedBaseUrl}/chat/completions` : "https://api.openai.com/v1/chat/completions";
-    const apiKey = type === "gateway" ? settings.apiKey : settings.openaiApiKey;
+    const apiKey = pickPoolApiKey(`admin-test-${type}`, type === "gateway" ? settings.apiKey : settings.openaiApiKey);
     if (!apiKey) {
       return NextResponse.json({ ok: false, error: "Hãy lưu API Key tương ứng trước khi kiểm tra." }, { status: 400 });
     }

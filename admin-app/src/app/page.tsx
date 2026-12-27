@@ -10,6 +10,7 @@ import {
   type AiRoutingMode,
   type GatewayModelItem,
 } from "@shared/ai-gateway-catalog";
+import { countApiKeys } from "@shared/ai-key-pool";
 
 import { useEffect, useMemo, useState } from "react";
 import { signInWithEmailAndPassword, signInWithPopup, signOut } from "firebase/auth";
@@ -1420,12 +1421,19 @@ export default function AdminPage() {
                 </label>
 
                 <label>
-                  <span className="label">Gateway API Key</span>
+                  <span className="label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span>Gateway API Key (hỗ trợ nhiều key xoay vòng)</span>
+                    {countApiKeys(system.aiGateway.apiKey) > 1 ? (
+                      <span style={{ fontSize: 11, fontWeight: 700, color: "#047857", background: "#ecfdf5", padding: "2px 8px", borderRadius: 999 }}>
+                        {countApiKeys(system.aiGateway.apiKey)} key xoay vòng
+                      </span>
+                    ) : null}
+                  </span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <input
                       className="input"
                       type={showGatewayKey ? "text" : "password"}
-                      placeholder="sk-..."
+                      placeholder="sk-key1, sk-key2, sk-key3..."
                       value={system.aiGateway.apiKey}
                       onChange={(e) => updateAiGateway({ apiKey: e.target.value })}
                     />
@@ -1438,7 +1446,7 @@ export default function AdminPage() {
                       {showGatewayKey ? "Ẩn" : "Hiện"}
                     </button>
                   </div>
-                  <span className="muted">Mã API Key do trạm Gateway cấp.</span>
+                  <span className="muted">Có thể dán nhiều API Key cách nhau bằng dấu phẩy (,) để tự xoay vòng và né 429 khi đông giáo viên soạn cùng lúc.</span>
                 </label>
               </div>
 
@@ -1669,12 +1677,19 @@ export default function AdminPage() {
 
               <div style={{ marginTop: 10 }}>
                 <label>
-                  <span className="label">OpenAI API Key chính thức</span>
+                  <span className="label" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <span>OpenAI API Key chính thức (hỗ trợ nhiều key xoay vòng)</span>
+                    {countApiKeys(system.aiGateway.openaiApiKey) > 1 ? (
+                      <span style={{ fontSize: 11, fontWeight: 700, color: "#047857", background: "#ecfdf5", padding: "2px 8px", borderRadius: 999 }}>
+                        {countApiKeys(system.aiGateway.openaiApiKey)} key xoay vòng
+                      </span>
+                    ) : null}
+                  </span>
                   <div style={{ display: "flex", gap: 8 }}>
                     <input
                       className="input"
                       type={showOpenAiKey ? "text" : "password"}
-                      placeholder="sk-proj-... (Để trống nếu dùng mặc định từ .env)"
+                      placeholder="sk-proj-1, sk-proj-2... (Để trống nếu dùng mặc định từ .env)"
                       value={system.aiGateway.openaiApiKey || ""}
                       onChange={(e) => updateAiGateway({ openaiApiKey: e.target.value })}
                     />
@@ -1687,7 +1702,7 @@ export default function AdminPage() {
                       {showOpenAiKey ? "Ẩn" : "Hiện"}
                     </button>
                   </div>
-                  <span className="muted">Nếu để trống, hệ thống tự động sử dụng biến môi trường OPENAI_API_KEY.</span>
+                  <span className="muted">Có thể dán nhiều OpenAI API Key cách nhau bằng dấu phẩy (,) để chia tải tự động; để trống sẽ dùng biến môi trường OPENAI_API_KEY.</span>
                 </label>
               </div>
 

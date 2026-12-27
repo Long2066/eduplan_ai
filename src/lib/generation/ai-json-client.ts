@@ -11,6 +11,7 @@ import {
   remainingGenerationMs,
 } from "@/lib/generation/runtime";
 import { getCachedAiGatewaySettings, type AiGenerationResult, type AiStageStrategy } from "@/lib/model-strategy";
+import { markApiKeyRateLimited, parseApiKeyPool, pickPoolApiKey } from "@shared/ai-key-pool";
 import {
   buildOpenAiResponsesJsonRequest,
   describeOpenAiResponsesEmptyOutput,
@@ -245,18 +246,20 @@ export async function fetchAiJsonContent(
     const fallbackUsed = policy?.singleAttempt
       ? Boolean(policy.useFallback && attempts.length > 1)
       : selectedIndex > 0;
-    const apiKey = selected.provider === "openrouter"
+    const rawApiKeyPool = selected.provider === "openrouter"
       ? (process.env.OPENROUTER_API_KEY || "")
       : selected.provider === "gateway"
         ? (selected.gatewayApiKey || getCachedAiGatewaySettings().apiKey || process.env.NINEROUTER_API_KEY || "")
         : (getCachedAiGatewaySettings().openaiApiKey || process.env.OPENAI_API_KEY || "");
-    if (!apiKey) {
+    const poolSize = parseApiKeyPool(rawApiKeyPool).length;
+    if (poolSize === 0) {
       throw new Error(selected.provider === "openrouter"
         ? "Thiếu OPENROUTER_API_KEY trong file .env."
         : selected.provider === "gateway"
           ? "Thiếu AI Gateway API key trong cấu hình Admin hoặc NINEROUTER_API_KEY."
           : "Thiếu OPENAI_API_KEY trong file .env.");
     }
+    const poolId = selected.provider;
     const configuredRetries = selected.provider === "openrouter"
       ? openRouterTransientRetries()
       : OPENAI_TRANSIENT_RETRIES;
@@ -269,9 +272,16 @@ export async function fetchAiJsonContent(
       break;
     }
     const requestTimeoutMs = Math.max(1_000, Math.min(configuredTimeoutMs, remainingBeforeAttempt));
-    const maxRetries = policy?.singleAttempt || fallbackUsed || attempts.length > 1 ? 0 : configuredRetries;
+    const baseRetries = policy?.singleAttempt || fallbackUsed || attempts.length > 1 ? 0 : configuredRetries;
+    const maxRetries = policy?.singleAttempt
+      ? 0
+      : Math.max(baseRetries, Math.min(3, Math.max(0, poolSize - 1)));
     const maxOutputTokens = selected.maxOutputTokens;
+    const triedKeys = new Set<string>();
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      const apiKey = pickPoolApiKey(poolId, rawApiKeyPool, triedKeys)
+        || pickPoolApiKey(poolId, rawApiKeyPool);
+      if (!apiKey) break;
       const useResponsesApi = usesOpenAiResponsesApi(selected);
       const openRouterTokens = selected.provider === "openrouter"
         ? Math.min(openRouterMaxTokens(selected.stage), maxOutputTokens || 16_000)
@@ -445,12 +455,21 @@ export async function fetchAiJsonContent(
           totalTokens: 0,
         });
         lastMessage = normalizeOpenAiError(text, response.status, Boolean(policy?.singleAttempt), selected.provider);
+        if (response.status === 429) {
+          markApiKeyRateLimited(poolId, apiKey);
+          triedKeys.add(apiKey);
+          const hasAlternateKey = Boolean(pickPoolApiKey(poolId, rawApiKeyPool, triedKeys));
+          if (hasAlternateKey && attempt < maxRetries
+            && remainingGenerationMs() > MIN_FALLBACK_BUDGET_MS + GENERATION_SAVE_RESERVE_MS) {
+            continue;
+          }
+        }
         const retryable = selected.provider === "openrouter"
           ? isOpenRouterTransientStatus(response.status)
           : response.status === 429 || response.status >= 500;
-        if (retryable && attempt < maxRetries
+        if (retryable && attempt < baseRetries
           && remainingGenerationMs() > requestTimeoutMs + GENERATION_SAVE_RESERVE_MS) {
-          await waitForAiRetry(900 * (attempt + 1));
+          await waitForAiRetry(900 * (attempt + 1) + Math.floor(Math.random() * 600));
           continue;
         }
         break;

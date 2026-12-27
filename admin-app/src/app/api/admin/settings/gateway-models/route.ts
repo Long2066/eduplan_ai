@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { adminError, requireAdmin } from "@/lib/admin-auth";
 import { getFirebaseDb } from "@/lib/firebase-admin";
 import { mergeLiveGatewayModels, normalizeAiGatewaySettings } from "@shared/ai-gateway-catalog";
+import { pickPoolApiKey } from "@shared/ai-key-pool";
 
 export const runtime = "nodejs";
 
@@ -19,7 +20,8 @@ export async function GET() {
       (await getFirebaseDb().collection("app_settings").doc("system").get()).data()?.aiGateway,
     );
     const savedBaseUrl = settings.baseUrl.replace(/\/+$/, "");
-    if (!savedBaseUrl || !settings.apiKey) {
+    const activeGatewayKey = pickPoolApiKey("admin-gateway-models", settings.apiKey);
+    if (!savedBaseUrl || !activeGatewayKey) {
       return NextResponse.json(
         { ok: false, error: "Hãy lưu Link Gateway (Base URL) và API Key trước khi đồng bộ danh sách model." },
         { status: 400 },
@@ -47,7 +49,7 @@ export async function GET() {
     const response = await fetch(endpoint, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${settings.apiKey}`,
+        Authorization: `Bearer ${activeGatewayKey}`,
         Accept: "application/json",
       },
       signal: AbortSignal.timeout(12_000),

@@ -21,9 +21,12 @@ import { getCachedAiGatewaySettings } from "@/lib/model-strategy";
 import { extractOpenAiResponsesText } from "@/lib/openai-json-request";
 import { hashUploadedAsset } from "@/lib/vietnamese-source-inventory";
 import {
+  inferCatalogOcrSourceKind,
+  readCachedCatalogOcrText,
   readCachedOcrText,
   saveCachedOcrText,
 } from "@/lib/vietnamese-source-inventory-store";
+import { markApiKeyRateLimited, parseApiKeyPool, pickPoolApiKey } from "@shared/ai-key-pool";
 import type { LessonInput, UploadedAsset } from "@/types/lesson";
 import {
   generationOcrAssetSequence,
@@ -189,34 +192,36 @@ async function ocrImagesWithOpenAi(
   const gateway = getCachedAiGatewaySettings();
   const useGateway = gateway.enabled && Boolean(gateway.baseUrl) && gateway.routingMode !== "openai_only";
   const isGatewayOnly = gateway.routingMode === "gateway_only";
-  const gatewayKey = gateway.apiKey || process.env.NINEROUTER_API_KEY || "";
-  const directOpenAiKey = gateway.openaiApiKey || openAiKey || "";
+  const gatewayKeyPool = gateway.apiKey || process.env.NINEROUTER_API_KEY || "";
+  const directOpenAiKeyPool = gateway.openaiApiKey || openAiKey || "";
 
   type OcrCandidate = {
     model: string;
     provider: "openai" | "gateway";
     endpoint: string;
-    apiKey: string;
+    apiKeyPool: string;
+    poolId: string;
     reasoningEffort: string;
     isGateway: boolean;
   };
 
   const candidates: OcrCandidate[] = [];
 
-  if (useGateway && gatewayKey) {
+  if (useGateway && parseApiKeyPool(gatewayKeyPool).length > 0) {
     const gatewayBaseUrl = gateway.baseUrl.replace(/\/+$/, "");
     const gatewayOcrModel = (plan === "plus" ? (gateway.plusOcrModel || gateway.freeOcrModel) : gateway.freeOcrModel) || "gemini-3.8-flash-high";
     candidates.push({
       model: gatewayOcrModel,
       provider: "gateway",
       endpoint: `${gatewayBaseUrl}/chat/completions`,
-      apiKey: gatewayKey,
+      apiKeyPool: gatewayKeyPool,
+      poolId: "gateway",
       reasoningEffort: "none",
       isGateway: true,
     });
   }
 
-  if (!isGatewayOnly && directOpenAiKey) {
+  if (!isGatewayOnly && parseApiKeyPool(directOpenAiKeyPool).length > 0) {
     const rawDirectModel = plan === "plus"
       ? (gateway.openaiPlusOcrModel || gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL)
       : (gateway.openaiFreeOcrModel || OPENAI_OCR_MODEL);
@@ -230,7 +235,8 @@ async function ocrImagesWithOpenAi(
       model: directModel,
       provider: "openai",
       endpoint: "https://api.openai.com/v1/chat/completions",
-      apiKey: directOpenAiKey,
+      apiKeyPool: directOpenAiKeyPool,
+      poolId: "openai",
       reasoningEffort: OPENAI_OCR_REASONING_EFFORT,
       isGateway: false,
     });
@@ -239,7 +245,8 @@ async function ocrImagesWithOpenAi(
         model: OPENAI_OCR_FALLBACK_MODEL,
         provider: "openai",
         endpoint: "https://api.openai.com/v1/chat/completions",
-        apiKey: directOpenAiKey,
+        apiKeyPool: directOpenAiKeyPool,
+        poolId: "openai",
         reasoningEffort: "none",
         isGateway: false,
       });
@@ -268,10 +275,18 @@ async function ocrImagesWithOpenAi(
       reasoningEffort: candidate.reasoningEffort,
       maxOutputTokens: OPENAI_OCR_MAX_OUTPUT_TOKENS,
     });
-    const maxRetries = policy?.singleAttempt || candidates.length > 1 ? 0 : OPENAI_TRANSIENT_RETRIES;
+    const poolSize = parseApiKeyPool(candidate.apiKeyPool).length;
+    const baseRetries = policy?.singleAttempt || candidates.length > 1 ? 0 : OPENAI_TRANSIENT_RETRIES;
+    const maxRetries = policy?.singleAttempt
+      ? 0
+      : Math.max(baseRetries, Math.min(3, Math.max(0, poolSize - 1)));
+    const triedKeys = new Set<string>();
 
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       externalSignal?.throwIfAborted();
+      const activeApiKey = pickPoolApiKey(candidate.poolId, candidate.apiKeyPool, triedKeys)
+        || pickPoolApiKey(candidate.poolId, candidate.apiKeyPool);
+      if (!activeApiKey) break;
       const remainingForOcr = remainingGenerationMs() - GENERATION_SAVE_RESERVE_MS;
       if (remainingForOcr < (fallbackUsed ? 10_000 : 5_000)) throw new GenerationTimeoutError();
       const baseTimeoutMs = requestTimeoutOverrideMs ?? policy?.requestTimeoutMs ?? OPENAI_OCR_REQUEST_TIMEOUT_MS;
@@ -306,7 +321,7 @@ async function ocrImagesWithOpenAi(
             : (useResponsesApi ? "https://api.openai.com/v1/responses" : candidate.endpoint),
           {
             method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${candidate.apiKey}` },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${activeApiKey}` },
             body: JSON.stringify(body),
             signal: reqSignal,
           },
@@ -382,8 +397,16 @@ async function ocrImagesWithOpenAi(
           totalTokens: 0,
         });
         lastMessage = normalizeOpenAiError(await response.text(), response.status, Boolean(policy?.singleAttempt), candidate.provider);
-        if ((response.status === 429 || response.status >= 500) && attempt < maxRetries) {
-          await waitForAiRetry(700 * (attempt + 1));
+        if (response.status === 429) {
+          markApiKeyRateLimited(candidate.poolId, activeApiKey);
+          triedKeys.add(activeApiKey);
+          const hasAlternateKey = Boolean(pickPoolApiKey(candidate.poolId, candidate.apiKeyPool, triedKeys));
+          if (hasAlternateKey && attempt < maxRetries) {
+            continue;
+          }
+        }
+        if ((response.status === 429 || response.status >= 500) && attempt < baseRetries) {
+          await waitForAiRetry(700 * (attempt + 1) + Math.floor(Math.random() * 500));
           continue;
         }
         break;
@@ -442,11 +465,20 @@ export async function runOpenAiOcrAsset(
 ): Promise<OpenAiOcrAssetResult> {
   options?.signal?.throwIfAborted();
   const sourceHash = hashUploadedAsset(asset);
-  if (process.env.LESSON_SOURCE_CACHE_ENABLED !== "false" && sourceHash) {
+  if (process.env.LESSON_SOURCE_CACHE_ENABLED !== "false") {
     try {
-      const cachedText = await readCachedOcrText(sourceHash);
-      if (cachedText) {
-        return { text: cachedText, sourceHash, cacheHit: true, model: OPENAI_OCR_MODEL };
+      if (asset.taphuanBookKey && typeof asset.taphuanPage === "number" && asset.taphuanPage > 0) {
+        const kind = inferCatalogOcrSourceKind(asset);
+        const catalogCached = await readCachedCatalogOcrText(asset.taphuanBookKey, asset.taphuanPage, kind);
+        if (catalogCached) {
+          return { text: catalogCached, sourceHash, cacheHit: true, model: OPENAI_OCR_MODEL };
+        }
+      }
+      if (sourceHash) {
+        const cachedText = await readCachedOcrText(sourceHash);
+        if (cachedText) {
+          return { text: cachedText, sourceHash, cacheHit: true, model: OPENAI_OCR_MODEL };
+        }
       }
     } catch (cacheError) {
       console.warn("[EduPlan AI] OCR cache read skipped", {
