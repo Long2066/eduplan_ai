@@ -225,6 +225,48 @@ ${adjustments.length ? `Cụm lớp ${gradeBand}:\n${formatGuidanceList(adjustme
 Checklist chất lượng:\n${formatGuidanceList(profile.qualityChecks)}`;
 }
 
+function subjectSafetyAndFeasibilityLocks(subject: string): string {
+  switch (subject) {
+    case "Giáo dục thể chất":
+      return [
+        "- Bắt buộc ánh xạ đúng cấu trúc tiết GDTC vào 4 pha CV 2345: Khởi động (xoay khớp, căng cơ chuyên môn, kiểm tra sân bãi & cự ly an toàn) -> Khám phá/Kiến thức mới (GV làm mẫu toàn phần + phân tích khẩu lệnh, điểm kỹ thuật, đội hình) -> Luyện tập (tập cá nhân/cặp/tổ theo nhịp, GV sửa sai tư thế, trò chơi vận động bổ trợ đúng kỹ năng) -> Vận dụng/Kết thúc (BẮT BUỘC có động tác thả lỏng - hồi tĩnh hít thở sâu, nhận xét và liên hệ rèn luyện an toàn).",
+        "- Luôn ghi rõ đội hình, cự ly an toàn, phương án giảm tải cho HS thể lực hạn chế và phương án linh hoạt khi sân hẹp/trời mưa.",
+      ].join("\n");
+    case "Khoa học":
+      return [
+        "- Mọi thí nghiệm/quan sát liên quan nhiệt, điện, nước nóng, vật sắc hoặc mẫu vật phải nêu rõ quy tắc an toàn trước khi HS thao tác, phân vai nhóm rõ ràng và có bước thu dọn/xử lý sau thực hành; tuyệt đối không bịa số liệu kết quả thí nghiệm sai khoa học.",
+      ].join("\n");
+    case "Công nghệ":
+      return [
+        "- Hoạt động thực hành lắp ghép, cắt dán, trồng cây hoặc sử dụng thiết bị phải nêu rõ quy tắc an toàn dụng cụ (kéo, đất, điện/nhiệt), tiêu chí đánh giá sản phẩm (đúng quy trình - chắc chắn - an toàn - gọn sạch) và bước thu dọn.",
+      ].join("\n");
+    case "Tin học":
+      return [
+        "- Không giả định mỗi HS đều có 1 máy riêng hoặc luôn có Internet: hướng dẫn tổ chức thực hành theo cặp/nhóm luân phiên (1 bạn thao tác - 1 bạn quan sát kiểm tra theo phiếu rồi đổi vai) và có phương án thẻ lệnh/phiếu giao diện (unplugged) khi thiếu máy; tuyệt đối không yêu cầu HS tạo tài khoản cá nhân hay công khai dữ liệu riêng tư.",
+      ].join("\n");
+    case "Lịch sử và Địa lí":
+      return [
+        "- Khi khai thác lược đồ/bản đồ, bắt buộc hướng dẫn HS đọc tên lược đồ, phương hướng và bảng CHÚ GIẢI/ký hiệu trước khi trả lời; không bịa niên đại, địa danh hay đơn vị hành chính ngoài SGK.",
+      ].join("\n");
+    case "Âm nhạc":
+      return [
+        "- Bám đúng lời ca, nhịp, tiết tấu/kí hiệu của bài học trong SGK; khi nghe nhạc mẫu luôn kèm phương án dự phòng GV hát mẫu/đàn giai điệu nếu lớp thiếu loa/mạng; không ép HS hát đơn ca gây áp lực tâm lý.",
+      ].join("\n");
+    case "Mĩ thuật":
+      return [
+        "- Chỉ dùng tên 3 năng lực đặc thù thống nhất theo CT GDPT 2018: Quan sát và nhận thức thẩm mĩ; Sáng tạo và ứng dụng thẩm mĩ; Phân tích và đánh giá thẩm mĩ.",
+        "- Không yêu cầu HS sao chép y hệt sản phẩm mẫu và không đánh giá khen/chê đẹp-xấu cảm tính; luôn có nhắc an toàn vật liệu và thu dọn góc học tập.",
+      ].join("\n");
+    case "Đạo đức":
+    case "Hoạt động trải nghiệm":
+      return [
+        "- Không ép HS kể chuyện riêng tư nhạy cảm hay bêu tên lỗi thật của bạn trước lớp; tình huống xử lý phải có phân tích cảm xúc - hệ quả - cách ứng xử và cam kết hành động nhỏ khả thi (không bắt buộc dùng điện thoại phụ huynh ở nhà).",
+      ].join("\n");
+    default:
+      return "";
+  }
+}
+
 export function pedagogyProfileGuidance(input: LessonInput) {
   const thinkingBlock = buildThinkingDevelopmentInstruction(input);
   const profile = getPedagogyProfile(input.subject);
@@ -235,11 +277,12 @@ export function pedagogyProfileGuidance(input: LessonInput) {
 
   const gradeBand = gradeBandFor(input.grade);
   const gradeAdjustments = profile.gradeBandAdjustments[gradeBand] || [];
+  const safetyAndFeasibilityLocks = subjectSafetyAndFeasibilityLocks(profile.subject);
 
   return `Logic sư phạm chuyên biệt cho môn ${profile.subject} (${gradeBand}):
 Mục đích dạy học của môn:
 - ${profile.purpose}
-
+${safetyAndFeasibilityLocks ? `\nKhóa an toàn & tính khả thi thực chiến bắt buộc:\n${safetyAndFeasibilityLocks}\n` : ""}
 Trọng tâm phải giữ:
 ${formatGuidanceList(profile.coreTeachingFocus)}
 
@@ -644,6 +687,8 @@ ${qualityGuidance(input)}
 Logic sư phạm Toán:
 ${pedagogyProfileGuidance(input)}
 
+${learningContextGuidance(input)}
+
 Blueprint toàn bài đã khóa:
 ${JSON.stringify(blueprint)}
 
@@ -876,6 +921,8 @@ ${globalPhaseQualityGuidance("blueprint")}
 Logic sư phạm TNXH:
 ${pedagogyProfileGuidance(input)}
 
+${learningContextGuidance(input)}
+
 ${naturalSocialGradeBandGuidance(input)}
 
 ${naturalSocialLessonTypeGuidance(classification)}
@@ -1073,6 +1120,8 @@ ${qualityGuidance(input)}
 
 Logic sư phạm TNXH:
 ${pedagogyProfileGuidance(input)}
+
+${learningContextGuidance(input)}
 
 ${naturalSocialGradeBandGuidance(input)}
 
@@ -1490,6 +1539,8 @@ ${globalPhaseQualityGuidance("blueprint")}
 Logic sư phạm Tiếng Việt:
 ${pedagogyProfileGuidance(input)}
 
+${learningContextGuidance(input)}
+
 ${vietnameseGradeBandGuidance(input)}
 
 ${vietnameseLessonTypeGuidance(classification)}
@@ -1732,6 +1783,8 @@ ${qualityGuidance(input)}
 
 Logic sư phạm Tiếng Việt:
 ${pedagogyProfileGuidance(input)}
+
+${learningContextGuidance(input)}
 
 ${vietnameseGradeBandGuidance(input)}
 

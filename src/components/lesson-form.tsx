@@ -110,9 +110,11 @@ export function LessonForm({
   const [advancedDraft, setAdvancedDraft] = useState<LessonInput | null>(null);
   const [uploadError, setUploadError] = useState("");
   const [isOptimizingImages, setIsOptimizingImages] = useState(false);
+  const [isAutoLoadingSgk, setIsAutoLoadingSgk] = useState(false);
   const [isPagePickerOpen, setIsPagePickerOpen] = useState(false);
   const latestInputRef = useRef(input);
   latestInputRef.current = input;
+  const activeAutoLoadSeqRef = useRef(0);
 
   const selectedLessonBookKey = input.selectedLessonId?.includes("::")
     ? input.selectedLessonId.split("::")[0]
@@ -260,15 +262,29 @@ export function LessonForm({
   }
 
   async function applyAutoLoadedLesson({ lesson, volume, files }: SelectedLessonAutoLoadPayload) {
+    const loadSeq = activeAutoLoadSeqRef.current;
     setUploadError("");
     setIsOptimizingImages(true);
     try {
       const acceptedFiles = files.filter(isSupportedImage).slice(0, 10);
       const assets: UploadedAsset[] = [];
       for (let index = 0; index < acceptedFiles.length; index += 1) {
+        // T03 guard: abort stale optimization immediately if user switched to another lesson or cleared selection
+        if (
+          loadSeq !== activeAutoLoadSeqRef.current
+          || (latestInputRef.current.selectedLessonId && latestInputRef.current.selectedLessonId !== lesson.id)
+        ) {
+          return;
+        }
         assets.push(await createAsset(acceptedFiles[index]!, index, index + 1));
       }
       const latest = latestInputRef.current;
+      if (
+        loadSeq !== activeAutoLoadSeqRef.current
+        || (latest.selectedLessonId && latest.selectedLessonId !== lesson.id)
+      ) {
+        return;
+      }
       onChange({
         ...latest,
         lessonTitle: lesson.title,
@@ -353,7 +369,9 @@ export function LessonForm({
               currentBook={currentTaphuanBook}
               onBookVolumeChange={(vol) => patch({ bookVolume: vol })}
               onToggleTeacherGuide={(enabled) => patch({ useTeacherGuide: enabled })}
+              onAutoLoadingChange={setIsAutoLoadingSgk}
               onSelectLessonStart={(lesson, volume) => {
+                activeAutoLoadSeqRef.current += 1;
                 const book = getTaphuanBookByKey(lesson.bookKey);
                 const sgkRange = lesson.sgkPrintedStart
                   ? lesson.sgkPrintedEnd > lesson.sgkPrintedStart
@@ -448,6 +466,7 @@ export function LessonForm({
                   <button
                     type="button"
                     onClick={() => {
+                      activeAutoLoadSeqRef.current += 1;
                       patch({ uploadedAssets: [], selectedLessonId: undefined });
                       onSelectedLessonMetaChange?.(null);
                       setShowAssetTray(false);
@@ -705,15 +724,15 @@ export function LessonForm({
         <button
           type="button"
           onClick={onGenerate}
-          disabled={isGenerating || isOptimizingImages}
+          disabled={isGenerating || isOptimizingImages || isAutoLoadingSgk}
           className="group relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-brand-700 via-brand-600 to-brand-700 px-5 py-3.5 text-sm font-extrabold text-white shadow-btn-primary transition-all duration-300 hover:-translate-y-0.5 hover:shadow-btn-hover disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0"
         >
           <span className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/15 to-transparent transition-transform duration-[1.5s] group-hover:translate-x-full" />
           <span className="relative flex items-center justify-center gap-3">
-            {isGenerating || isOptimizingImages ? (
+            {isGenerating || isOptimizingImages || isAutoLoadingSgk ? (
               <>
                 <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
-                {isGenerating ? "AI đang soạn giáo án..." : "Đang tối ưu ảnh SGK..."}
+                {isGenerating ? "AI đang soạn giáo án..." : isAutoLoadingSgk ? "Đang nạp trang SGK..." : "Đang tối ưu ảnh SGK..."}
               </>
             ) : (
               <span className="flex flex-col items-center leading-tight">

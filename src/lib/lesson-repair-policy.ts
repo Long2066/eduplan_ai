@@ -30,13 +30,8 @@ export function repairableErrorFindings(
 }
 
 const RESCUE_REPAIR_PREFIXES = [
-  "LQ-",
-  "PHASE-QUALITY-",
-  "MATH-QUALITY-",
   "NSXH-COVERAGE-",
-  "NSXH-QUALITY-",
   "TV-COVERAGE-",
-  "TV-QUALITY-",
   "SRC-COVERAGE-",
 ] as const;
 

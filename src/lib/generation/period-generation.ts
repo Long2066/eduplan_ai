@@ -10,6 +10,7 @@ import {
   buildSubjectSystemRole,
   buildVietnamesePeriodPrompt,
 } from "@/lib/subject-prompts";
+import { sanitizePeriodFocus } from "@/lib/lesson-format";
 import type { PlanModelStrategy } from "@/lib/model-strategy";
 import type {
   LessonInput,
@@ -202,17 +203,17 @@ function defaultPeriodPrompt(
   const bpPeriods = Array.isArray(rawBp.periods) ? rawBp.periods.map(objectValue) : [];
   const currentBp = bpPeriods.find((p) => positiveInteger(p.periodNumber, 0) === periodNumber) || bpPeriods[periodNumber - 1];
   const blueprintBlock = bpPeriods.length > 1
-    ? `\nKHUNG PHÂN BỔ TOÀN BÀI ĐÃ KHÓA (BẮT BUỘC BÁM SÁT ĐỂ KHÔNG TRÙNG LẶP GIỮA CÁC TIẾT):
+    ? `\nKHUNG PHÂN BỔ TOÀN BÀI ĐÃ KHÓA (BẮM SÁT ĐỂ KHÔNG TRÙNG LẶP GIỮA CÁC TIẾT):
 ${bpPeriods.map((p, idx) => {
   const num = positiveInteger(p.periodNumber, idx + 1);
-  const focus = nonEmptyString(p.focus) || `Tiết ${num}`;
+  const focus = sanitizePeriodFocus(nonEmptyString(p.focus), `Tiết ${num}`);
   const sgkSection = nonEmptyString(p.sgkSection);
   const handoffToNext = nonEmptyString(p.handoffToNext);
-  return `- Tiết ${num}: ${focus}${sgkSection ? ` | Phần SGK: ${sgkSection}` : ""}${handoffToNext ? ` | Chuyển tiếp: ${handoffToNext}` : ""}`;
+  return `- Tiết ${num}: ${focus}${sgkSection ? ` (Phạm vi tham chiếu nội bộ: ${sgkSection})` : ""}${handoffToNext ? ` -> Cầu nối: ${handoffToNext}` : ""}`;
 }).join("\n")}
 ${currentBp ? `\nPHẠM VI RIÊNG CỦA TIẾT ${periodNumber}:
-- Trọng tâm: ${nonEmptyString(currentBp.focus) || `Tiết ${periodNumber}`}
-- Phần SGK phụ trách: ${nonEmptyString(currentBp.sgkSection) || "Theo phân bổ trên"}
+- Trọng tâm sư phạm: ${sanitizePeriodFocus(nonEmptyString(currentBp.focus), `Tiết ${periodNumber}`)}
+- Ngữ liệu SGK cần khai thác ở tiết này: ${nonEmptyString(currentBp.sgkSection) || "Theo phân bổ trên"}
 - Mục tiêu riêng: ${stringArray(currentBp.objectives).join("; ") || "Theo YCCĐ bài học"}
 - Gợi ý hoạt động chính: ${stringArray(currentBp.keyActivities).join("; ") || "Đủ 4 pha CV 2345"}
 - Tuyệt đối KHÔNG dạy lại bài tập/sản phẩm đã phân cho các tiết khác.` : ""}\n`
@@ -224,12 +225,13 @@ YÊU CẦU GẦN NHẤT CHO PIPELINE NHIỀU BƯỚC (ưu tiên cao hơn yêu c�
 - Chỉ tạo riêng tiết ${periodNumber}/${positiveInteger(input.periods)} trong request này.
 - Chỉ trả một JSON PeriodPlan, không trả LessonPlan toàn bài và không sinh các tiết khác.
 - periodNumber bắt buộc bằng ${periodNumber}.
-- Tiết này vẫn phải đủ đúng quy trình hiện hành, có outcomes và activities dùng dạy thật.
-- activities phải là mảng không rỗng và giữ đủ các pha bắt buộc của prompt.
+- Trường "focus" chỉ ghi câu trọng tâm sư phạm ngắn gọn của tiết (tuyệt đối KHÔNG ghi cụm "Phần SGK:", "Phạm vi tham chiếu:", "Chuyển tiếp:" vào focus).
+- Tiết này vẫn phải đủ đúng quy trình hiện hành, có outcomes và activities dùng dạy thật; mỗi activity có đủ learningProducts, successCriteria (1-2 tiêu chí đánh giá ngắn gọn) và inputOrMaterials (đồ dùng/học liệu thật dùng trong hoạt động đó).
+- activities phải là mảng không rỗng và giữ đủ các pha bắt buộc của prompt; tổng durationMinutes của 4 hoạt động đúng bằng ${positiveInteger(input.duration, 35)} phút.
 - Bàn giao từ tiết trước: ${previousHandoff ? JSON.stringify(previousHandoff) : "Đây là tiết mở đầu."}
 - Cuối JSON thêm handoff { learned, unresolvedRisks, nextBridge } để request kế tiếp giữ mạch.
 
-Schema trả về: { "periodNumber": number, "focus": string, "outcomes": object, "activities": array, "handoff": { "learned": string, "unresolvedRisks": string[], "nextBridge": string } }`;
+Schema trả về: { "periodNumber": number, "focus": string, "outcomes": object, "activities": [{ "phase": string, "title": string, "objective": string, "durationMinutes": number, "teacherActions": string[], "studentActions": string[], "inputOrMaterials": string[], "learningProducts": string[], "successCriteria": string[], "supportForStudentsNeedingHelp": string[], "extensionForEarlyFinishers": string[] }], "handoff": { "learned": string, "unresolvedRisks": string[], "nextBridge": string } }`;
 }
 
 function candidatePeriod(value: unknown, periodNumber: number) {
@@ -272,7 +274,7 @@ function normalizeGeneratedPeriod(
     period: {
       ...raw,
       periodNumber,
-      focus: nonEmptyString(raw.focus) || fallbackFocus,
+      focus: sanitizePeriodFocus(nonEmptyString(raw.focus), sanitizePeriodFocus(fallbackFocus, `Tiết ${periodNumber}`)),
       activities,
       handoff: handoff || undefined,
     } as PeriodPlan,

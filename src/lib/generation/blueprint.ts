@@ -525,13 +525,19 @@ ${groundedSourceText.slice(0, 12000)}
 
 Yêu cầu bắt buộc:
 - Phân chia rõ ràng, KHÔNG trùng lặp nội dung/bài tập/sản phẩm giữa ${totalPeriods} tiết.
-- Mỗi tiết ghi rõ: periodNumber (1..${totalPeriods}), focus (trọng tâm tiết), sgkSection (phần/mục/bài tập SGK phụ trách), objectives (2-3 mục tiêu riêng), keyActivities (2-4 ý ngắn cho 4 pha Khởi động/Khám phá/Luyện tập/Vận dụng), handoffToNext (cầu nối cụ thể chuyển sang tiết tiếp theo; tiết cuối ghi tổng kết vận dụng).
+- Mỗi tiết ghi rõ: periodNumber (1..${totalPeriods}), focus (chỉ ghi câu trọng tâm sư phạm ngắn gọn của tiết; TUYỆT ĐỐI KHÔNG chèn "Phần SGK:" hay ghi chú kỹ thuật vào focus), sgkSection (phần/mục/trang SGK phụ trách riêng), objectives (2-3 mục tiêu riêng), keyActivities (2-4 ý ngắn cho 4 pha Khởi động/Khám phá/Luyện tập/Vận dụng), handoffToNext (cầu nối cụ thể chuyển sang tiết tiếp theo; tiết cuối ghi tổng kết vận dụng).
+- outcomes: viết Yêu cầu cần đạt toàn bài gọn, không trùng tên năng lực đặc thù môn ${input.subject} theo đúng CT GDPT 2018 (mỗi ý dưới 180 ký tự).
+- materials: liệt kê đúng đồ dùng, học liệu thiết yếu đặc thù môn ${input.subject} sẽ dùng trong bài (danh từ ngắn gọn, không viết câu mô tả cách dạy).
+- assessment: nêu 3-4 tiêu chí đánh giá theo TT 27/2020 (criteria), minh chứng sản phẩm/quan sát (evidence) và gợi ý nhận xét hỗ trợ (comments).
+- Tuyệt đối không dùng từ "OCR".
 - Trả đúng JSON:
 {
   "subject": "${input.subject}",
   "lessonTitle": "${lockedTitle}",
   "periodsCount": ${totalPeriods},
-  "sharedOutcomes": { "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "qualities": string[] },
+  "outcomes": { "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "qualities": string[] },
+  "materials": { "teacher": string[], "students": string[] },
+  "assessment": { "criteria": string[], "evidence": string[], "comments": string[] },
   "periods": [
     { "periodNumber": 1, "focus": string, "sgkSection": string, "objectives": string[], "keyActivities": string[], "handoffToNext": string }
   ]

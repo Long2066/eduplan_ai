@@ -18,7 +18,6 @@ import { docxMathParts, injectMathIntoDocx, sanitizeXmlText } from "@/lib/docx-m
 import { ensureNonEmptyOutcomes, lessonHeadingTitle, safeStringArray, sanitizeMaterialList } from "@/lib/lesson-format";
 import { assertSpecificLessonTitle } from "@/lib/lesson-title";
 import { activityDocumentBlock, lessonDocumentHeading, normalizedPeriods } from "@/lib/lesson-document-model";
-import { lessonNeedsAdjustment, lessonValidationLabel } from "@/lib/lesson-validation-status";
 import type { ActivityDocumentOptions, LessonDocumentHeading } from "@/lib/lesson-document-model";
 import type { LessonActivity, LessonActivityVisual, LessonPlan, PeriodPlan } from "@/types/lesson";
 
@@ -340,6 +339,13 @@ function pageBreak() {
   return new Paragraph({ children: [new PageBreak()] });
 }
 
+function hasUnresolvedBlockingErrors(lesson: LessonPlan): boolean {
+  return Array.isArray(lesson.meta?.validationBlockingCodes) && lesson.meta.validationBlockingCodes.length > 0;
+}
+
+const DRAFT_BLOCKING_REVIEW_NOTICE =
+  "[BẢN NHÁP CẦN GIÁO VIÊN RÀ SOÁT TRƯỚC KHI DẠY — Hệ thống còn ghi nhận mục cần kiểm tra lại về chuyên môn/an toàn]";
+
 function periodChildren(lesson: LessonPlan, period: PeriodPlan) {
   const heading = lessonDocumentHeading(lesson, period);
   const outcomes = ensureNonEmptyOutcomes(period.outcomes || lesson.outcomes, heading.lessonTitle);
@@ -350,10 +356,10 @@ function periodChildren(lesson: LessonPlan, period: PeriodPlan) {
   };
 
   return [
-    ...(lessonNeedsAdjustment(lesson)
-      ? [paragraph([text(lessonValidationLabel(lesson), { bold: true, color: RED })], {
+    ...(hasUnresolvedBlockingErrors(lesson)
+      ? [paragraph([text(DRAFT_BLOCKING_REVIEW_NOTICE, { bold: true, color: RED, size: 24 })], {
           alignment: AlignmentType.CENTER,
-          spacingAfter: 80,
+          spacingAfter: 70,
         })]
       : []),
     paragraph([text(heading.documentTitle, { bold: true, color: BLUE, size: 36 })], {
@@ -535,12 +541,14 @@ export function buildLessonDocxDocument(lesson: LessonPlan) {
 
   const children: Array<Paragraph | Table> = [];
 
-  // 1. Header block
-  if (lessonNeedsAdjustment(documentLesson)) {
-    children.push(paragraph([text(lessonValidationLabel(documentLesson), { bold: true, color: RED })], {
-      alignment: AlignmentType.CENTER,
-      spacingAfter: 80,
-    }));
+  // 1. Header block: clean official CV 2345 print layout when passed; explicit draft notice ONLY if unresolved blocking errors remain (P1-06)
+  if (hasUnresolvedBlockingErrors(documentLesson)) {
+    children.push(
+      paragraph([text(DRAFT_BLOCKING_REVIEW_NOTICE, { bold: true, color: RED, size: 24 })], {
+        alignment: AlignmentType.CENTER,
+        spacingAfter: 70,
+      }),
+    );
   }
   children.push(
     paragraph([text(heading.documentTitle, { bold: true, color: BLUE, size: 36 })], {
@@ -656,6 +664,13 @@ export async function prepareLessonVisualsForDocx(lesson: LessonPlan): Promise<L
         return null;
       }
     } else {
+      if (url.startsWith("/api/taphuan/crop?")) {
+        const resolver = (globalThis as unknown as { __eduplanResolveCropUrl?: (u: string) => Promise<string | null> }).__eduplanResolveCropUrl;
+        if (typeof resolver === "function") {
+          const resolved = await resolver(url);
+          if (resolved) return resolved;
+        }
+      }
       try {
         const fs = eval("require")("fs");
         const path = eval("require")("path");
@@ -708,6 +723,14 @@ export async function prepareLessonVisualsForDocx(lesson: LessonPlan): Promise<L
   };
 }
 
+export function resolveDocxDownloadFileName(lesson: LessonPlan, baseFileName: string): string {
+  const cleanBase = baseFileName.replace(/\.docx$/i, "").trim() || "KHBD";
+  if (hasUnresolvedBlockingErrors(lesson) && !/^BAN[-_ ]NHAP/i.test(cleanBase)) {
+    return `BAN-NHAP-CAN-RA-SOAT-${cleanBase}`;
+  }
+  return cleanBase;
+}
+
 export async function exportLessonToDocx(lesson: LessonPlan, fileName: string) {
   const preparedLesson = await prepareLessonVisualsForDocx(lesson);
   const doc = buildLessonDocxDocument(preparedLesson);
@@ -716,7 +739,7 @@ export async function exportLessonToDocx(lesson: LessonPlan, fileName: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${fileName}.docx`;
+  link.download = `${resolveDocxDownloadFileName(preparedLesson, fileName)}.docx`;
   document.body.appendChild(link);
   link.click();
   link.remove();

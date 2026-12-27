@@ -468,12 +468,21 @@ function autoWrapPlainMathInText(text: string): string {
       return match;
     },
   );
+  // 1b. Wrap naked \frac{a}{b} (including mixed numbers like 2\frac{1}{3}) or \sqrt{a} left outside delimiters
+  const nakedLatexFixed = dollarFixed.replace(
+    /(^|[\s:;(\["“])((?:\d+\s*)?\\(?:d|t)?frac\s*\{[^{}\n]{1,40}\}\s*\{[^{}\n]{1,40}\}(?:\s*(?:\\times|\\div|[+×÷=<>]|[−–—-])\s*(?:(?:\d+\s*)?\\(?:d|t)?frac\s*\{[^{}\n]{1,40}\}\s*\{[^{}\n]{1,40}\}|\d+(?:[.,]\d+)?))*|\\sqrt\s*\{[^{}\n]{1,40}\}(?:\s*=\s*\d+(?:[.,]\d+)?)?)/gu,
+    (_m, prefix: string, expr: string) => `${prefix}\\(${normalizeLatexExpression(expr)}\\)`,
+  );
+  // 1c. Format plain ASCII area/volume exponents (e.g. "25 m^2", "120 cm^3") into clean Unicode superscripts
+  const unitFixed = nakedLatexFixed
+    .replace(/\b(\d+(?:[.,]\d+)?\s*(?:mm|cm|dm|km|m))\^2\b/giu, "$1²")
+    .replace(/\b(\d+(?:[.,]\d+)?\s*(?:mm|cm|dm|km|m))\^3\b/giu, "$1³");
   // 2. Wrap plain arithmetic/algebraic formulas in text segments without touching time ranges like "3-5 phút"
   const plainFormulaGlobal = new RegExp(
     String.raw`(^|[\s:;(\["“])((?:[A-Za-z]\s*=\s*)?(?:\(\s*)?${arithmeticNumberChunk}(?:\s*\))?(?:\s*(?:\\times|\\div|[+×÷:<>]|<=|>=|!=|[−–—-])\s*(?:\(\s*)?${arithmeticNumberChunk}(?:\s*\))?)+\s*=\s*(?:\(\s*)?${arithmeticNumberChunk}(?:\s*\))?(?:\s*(?:=|\+|[−–—-]|\\times|\\div|[×÷:])\s*(?:\(\s*)?${arithmeticNumberChunk}(?:\s*\))?)*|(?:[A-Za-z]\s*=\s*)?${arithmeticNumberChunk}\s*(?:[+×÷=<>]|<=|>=|!=)\s*${arithmeticNumberChunk}(?:\s*(?:[+×÷=<>]|<=|>=|!=|[−–—-])\s*${arithmeticNumberChunk})*)`,
     "gu",
   );
-  return dollarFixed.replace(plainFormulaGlobal, (match, prefix: string, formula: string) => {
+  return unitFixed.replace(plainFormulaGlobal, (match, prefix: string, formula: string) => {
     const trimmed = formula.trim();
     if (!trimmed) return match;
     return `${prefix}\\(${normalizeLatexExpression(trimmed)}\\)`;

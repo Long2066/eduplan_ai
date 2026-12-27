@@ -27,6 +27,8 @@ import {
   expireStagedGenerationJobIfNeeded,
 } from "@/lib/generation/lifecycle";
 import { runOpenAiOcrAsset, sortGenerationOcrAssets } from "@/lib/generation/ocr";
+import { ensureAssetDataUrl, resolveSgkAssetsForInput } from "@/lib/generation/sgk-crop";
+import { readCachedCatalogOcrText } from "@/lib/vietnamese-source-inventory-store";
 import {
   generateStagedPeriod,
   type StagedPeriodArtifact,
@@ -350,6 +352,46 @@ async function executeOcrStep(
       error: null,
     });
     return;
+  }
+
+  if (total === 0 && persistedInput.selectedLessonId) {
+    const autoInput = lessonInputFromPersisted(persistedInput);
+    const catalogAssets = resolveSgkAssetsForInput(autoInput);
+    if (catalogAssets.length > 0) {
+      const plan = job.quotaReservation?.plan === "plus" ? "plus" : "free";
+      const pageResults = await Promise.all(
+        catalogAssets.map(async (catAsset, idx) => {
+          if (catAsset.taphuanBookKey && typeof catAsset.taphuanPage === "number") {
+            const cached = await readCachedCatalogOcrText(catAsset.taphuanBookKey, catAsset.taphuanPage, "sgk").catch(() => null);
+            if (cached) {
+              return { text: cached, sourceHash: `cat_sgk_${catAsset.taphuanBookKey}_p${catAsset.taphuanPage}`, cacheHit: true };
+            }
+          }
+          const hydrated = await ensureAssetDataUrl(catAsset);
+          if (!hydrated.dataUrl) {
+            return { text: "", sourceHash: "", cacheHit: false };
+          }
+          return runOpenAiOcrAsset(hydrated, idx, catalogAssets.length, plan);
+        }),
+      );
+      const validTexts = pageResults.map((r) => r.text).filter(Boolean);
+      const ocr: StagedOcrArtifact = {
+        text: validTexts.join("\n\n--- HẾT ẢNH ---\n\n").trim(),
+        sourceHashes: pageResults.map((r) => r.sourceHash).filter(Boolean),
+        cacheHitCount: pageResults.filter((r) => r.cacheHit).length,
+        cacheMissCount: pageResults.filter((r) => !r.cacheHit && Boolean(r.text)).length,
+        pageCount: validTexts.length,
+      };
+      await writeGenerationJobArtifact(job.id, { kind: "ocr" }, ocr);
+      await updateWithLeaseOrThrow(job.id, job.uid, owner, {
+        status: "waiting_next_step",
+        currentStage: "source-preparation",
+        stageCursor: { position: 0, total: 1 },
+        progress: progressAfterUnit(job, "Đã tự động nạp & đọc trang SGK từ kho học liệu. Đang chuẩn bị dữ liệu nguồn."),
+        error: null,
+      });
+      return;
+    }
   }
 
   const ocr = await aggregateOcrPages(job.id, total);

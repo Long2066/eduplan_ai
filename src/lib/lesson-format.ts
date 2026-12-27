@@ -294,29 +294,81 @@ export function sanitizeMaterials(materials?: { teacher?: string[]; students?: s
   };
 }
 
-export function mergeDuplicateLabeledOutcomes(items: string[]): string[] {
+export function sanitizePeriodFocus(rawFocus: string | undefined, fallback = ""): string {
+  const base = (rawFocus || "").trim();
+  if (!base) return fallback;
+  const cleaned = base
+    .replace(/\s*(?:[|;.]|\s[-–—]\s)?\s*(?:phần\s+sgk(?:\s+phụ\s+trách)?|phạm\s+vi\s+sgk|chuyển\s+tiếp(?:\s+sang\s+tiết\s+sau)?|bàn\s+giao(?:\s+tiết)?|handoff|source\s*unit\s*ids?|cluster\s*ids?)\s*[:：][\s\S]*$/iu, "")
+    .replace(/\btheo\s+ocr\b/giu, "theo ảnh SGK")
+    .replace(/\bocr\b/giu, "ảnh SGK")
+    .replace(/\.\s*[:;]+/g, ".")
+    .replace(/\s+/g, " ")
+    .replace(/[,;:|–—\-\s]+$/u, "")
+    .trim();
+  return cleaned || fallback;
+}
+
+function canonicalCompetencyGroupLabel(rawLabel: string): { key: string; preferredLabel: string } {
+  const trimmed = rawLabel.normalize("NFC").replace(/\s+/g, " ").trim();
+  const stripped = trimmed
+    .replace(/^(?:năng\s+lực|phẩm\s+chất)\s+/iu, "")
+    .trim();
+  const lower = stripped.toLocaleLowerCase("vi");
+
+  // Chuẩn hóa đồng nhất thuật ngữ Năng lực đặc thù Mĩ thuật (CT GDPT 2018)
+  if (/^quan\s+sát\s+và\s+nhận\s+thức\s+(?:thẩm\s+mĩ|thẩm\s+mỹ|mĩ\s+thuật|mỹ\s+thuật)$/iu.test(lower)) {
+    return { key: "art-observe", preferredLabel: "Quan sát và nhận thức thẩm mĩ" };
+  }
+  if (/^sáng\s+tạo\s+và\s+ứng\s+dụng\s+(?:thẩm\s+mĩ|thẩm\s+mỹ|mĩ\s+thuật|mỹ\s+thuật)$/iu.test(lower)) {
+    return { key: "art-create", preferredLabel: "Sáng tạo và ứng dụng thẩm mĩ" };
+  }
+  if (/^phân\s+tích\s+và\s+đánh\s+giá\s+(?:thẩm\s+mĩ|thẩm\s+mỹ|mĩ\s+thuật|mỹ\s+thuật)$/iu.test(lower)) {
+    return { key: "art-evaluate", preferredLabel: "Phân tích và đánh giá thẩm mĩ" };
+  }
+
+  return { key: lower, preferredLabel: trimmed };
+}
+
+export function mergeDuplicateLabeledOutcomes(items: string[], maxDetailsPerGroup = 4): string[] {
   const result: string[] = [];
-  const groups = new Map<string, { index: number; label: string; details: Set<string> }>();
+  const groups = new Map<string, { index: number; label: string; details: string[]; seenNorm: Set<string> }>();
   for (const item of items) {
     const match = item.match(/^\s*[-–—•*]?\s*([^:：]+?)\s*[:：]\s*(.+)$/u);
     if (!match) {
       result.push(item);
       continue;
     }
-    const [, label, detail] = match;
-    const key = label.normalize("NFC").toLowerCase().replace(/\s+/g, " ").replace(/^năng lực /, "");
+    const [, rawLabel, rawDetail] = match;
+    const { key, preferredLabel } = canonicalCompetencyGroupLabel(rawLabel);
     let group = groups.get(key);
     if (!group) {
-      group = { index: result.length, label, details: new Set<string>() };
+      group = { index: result.length, label: preferredLabel, details: [], seenNorm: new Set<string>() };
       groups.set(key, group);
       result.push("");
     }
-    group.details.add(detail.trim());
+    const parts = rawDetail
+      .split(/\s*;\s*/)
+      .map((p) => p.trim().replace(/[.]+$/u, "").trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      const norm = part.normalize("NFC").toLocaleLowerCase("vi").replace(/\s+/g, " ");
+      if (!norm || group.seenNorm.has(norm)) continue;
+      const isSubstringDup = group.details.some((existing) => {
+        const exNorm = existing.normalize("NFC").toLocaleLowerCase("vi").replace(/\s+/g, " ");
+        return exNorm.includes(norm) || (norm.length > 35 && norm.includes(exNorm));
+      });
+      if (isSubstringDup) continue;
+      group.seenNorm.add(norm);
+      if (group.details.length < maxDetailsPerGroup) {
+        group.details.push(part);
+      }
+    }
   }
   for (const { index, label, details } of groups.values()) {
-    result[index] = label + ": " + [...details].join("; ").replace(/[.;]; /g, "; ");
+    const joined = details.join("; ").replace(/[.;]; /g, "; ");
+    result[index] = `${label}: ${joined}${/[.!?]$/.test(joined) ? "" : "."}`;
   }
-  return result;
+  return result.filter(Boolean);
 }
 
 export function ensureNonEmptyOutcomes(

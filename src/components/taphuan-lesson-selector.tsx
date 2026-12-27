@@ -42,6 +42,7 @@ type TaphuanLessonSelectorProps = {
   onToggleTeacherGuide: (enabled: boolean) => void;
   onSelectLessonStart?: (lesson: TaphuanLessonEntry, volume?: string) => void;
   onLessonAutoLoaded: (payload: SelectedLessonAutoLoadPayload) => Promise<void>;
+  onAutoLoadingChange?: (loading: boolean) => void;
   onOpenManualPicker: () => void;
   onUploadFromDevice: (files: FileList) => void;
 };
@@ -69,6 +70,7 @@ export function TaphuanLessonSelector({
   onToggleTeacherGuide,
   onSelectLessonStart,
   onLessonAutoLoaded,
+  onAutoLoadingChange,
   onOpenManualPicker,
   onUploadFromDevice,
 }: TaphuanLessonSelectorProps) {
@@ -83,6 +85,10 @@ export function TaphuanLessonSelector({
   const [loadingProgressText, setLoadingProgressText] = useState("");
   const [autoLoadError, setAutoLoadError] = useState("");
   const [lastLoadedLessonId, setLastLoadedLessonId] = useState<string | null>(null);
+
+  useEffect(() => {
+    onAutoLoadingChange?.(Boolean(loadingLessonId));
+  }, [loadingLessonId, onAutoLoadingChange]);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);

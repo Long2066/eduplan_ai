@@ -54,6 +54,8 @@ import {
   ensureLessonFitsFirestoreLimit,
   hydrateSgkAssetsFromCatalog,
 } from "@/lib/generation/sgk-crop";
+import { postProcessSingleShotLesson } from "@/lib/generation/assembly";
+import { findingCodes, withLessonValidationStatus } from "@/lib/lesson-validation-status";
 import { loadTeacherGuideContextForLesson } from "@/lib/generation/teacher-guide-loader";
 import {
   OPENAI_OCR_FALLBACK_MODEL,
@@ -3364,13 +3366,33 @@ async function generateLesson(input: LessonInput, ocrText: string, strategy: Pla
       lessonTitle: input.lessonTitle,
     });
   }
-  const lessonWithVisuals = await attachSgkCropsToLesson(repaired.lesson, input, {
+  const normalizedSingleShot = postProcessSingleShotLesson(input, repaired.lesson);
+  const lessonWithVisuals = await attachSgkCropsToLesson(normalizedSingleShot, input, {
     lessonType: repaired.pedagogyAudit?.lessonType,
     preferCropUrl: true,
   });
+  const finalAudit = buildPedagogyAudit(
+    lessonWithVisuals,
+    input,
+    Boolean(repaired.pedagogyAudit?.repairApplied),
+  );
+  const blockingFindings = (finalAudit.findings || []).filter((f) => f.severity === "error");
+  const hasCoverageWarning = (finalAudit.findings || []).some(
+    (f) => f.severity === "warning" && /-COVERAGE-/i.test(f.code),
+  );
+  const finalStatus =
+    blockingFindings.length > 0 || finalAudit.issues.length > 0 || hasCoverageWarning
+      ? "needs_adjustment"
+      : "passed";
+  const finalizedLesson = withLessonValidationStatus(lessonWithVisuals, {
+    status: finalStatus,
+    checkedAt: finalAudit.checkedAt,
+    blockingCodes: findingCodes(blockingFindings),
+  });
   return {
     ...repaired,
-    lesson: lessonWithVisuals,
+    lesson: finalizedLesson,
+    pedagogyAudit: finalAudit,
   };
 }
 

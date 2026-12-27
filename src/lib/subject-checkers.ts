@@ -10,6 +10,7 @@ import { validatePhaseQuality } from "@/lib/phase-quality-validator";
 import { validateNaturalSocialLesson } from "@/lib/natural-social-quality-validator";
 import { validateNaturalSocialTaskCoverage } from "@/lib/natural-social-task-coverage";
 import { validateVietnameseLesson } from "@/lib/vietnamese-quality-validator";
+import { validateSubjectSafetyAndFeasibility } from "@/lib/subject-safety-validator";
 import {
   classifyNaturalSocialLesson,
   getNaturalSocialChecklist,
@@ -288,17 +289,20 @@ export function subjectPedagogyIssues(lesson: LessonPlan, input: LessonInput) {
     }
     const periods = lesson.periodPlans || [];
     if (periods.length > 1) {
+      const periodsWithValidDigital = periods.filter((pp) =>
+        (pp.outcomes?.digitalCompetencies || []).some(
+          (comp) => Boolean(comp && comp.trim().length >= 5 && !/\.\.\.|___/i.test(comp)),
+        ),
+      );
+      if (periodsWithValidDigital.length === 0) {
+        issues.push("Bài nhiều tiết đã bật Năng lực số nhưng chưa có tiết nào xác định rõ mục tiêu Năng lực số phù hợp.");
+      }
       periods.forEach((pp, idx) => {
-        const hasPeriodDigitalComp = (pp.outcomes?.digitalCompetencies || []).length > 0;
-        if (!hasPeriodDigitalComp) {
-          issues.push(`Tiết ${idx + 1} thiếu mục tiêu Năng lực số trong Yêu cầu cần đạt của tiết.`);
-        } else {
-          const isEmpty = (pp.outcomes?.digitalCompetencies || []).some(
-            (comp) => !comp || comp.trim().length < 5 || /\.\.\.|___/i.test(comp)
-          );
-          if (isEmpty) {
-            issues.push(`Mục Năng lực số ở tiết ${idx + 1} chứa thông tin chưa cụ thể hoặc có ký tự chờ (..., ___).`);
-          }
+        const hasPlaceholder = (pp.outcomes?.digitalCompetencies || []).some(
+          (comp) => Boolean(comp && (comp.trim().length < 5 || /\.\.\.|___/i.test(comp))),
+        );
+        if (hasPlaceholder) {
+          issues.push(`Mục Năng lực số ở tiết ${idx + 1} chứa thông tin chưa cụ thể hoặc có ký tự chờ (..., ___).`);
         }
       });
     }
@@ -718,6 +722,7 @@ export function buildPedagogyAudit(lesson: LessonPlan, input: LessonInput, repai
     ...validateLessonTime(lesson),
     ...validateLessonContinuity(lesson, input),
     ...validatePhaseQuality(lesson, input),
+    ...validateSubjectSafetyAndFeasibility(lesson, input),
     ...(/^(toán|toan)$/i.test(input.subject.trim()) ? validateMathLesson(lesson, input) : []),
     ...(isVietnameseSubjectName(input.subject) ? validateVietnameseLesson(lesson, input) : []),
     ...(isNaturalSocialSubjectName(input.subject) ? validateNaturalSocialLesson(lesson, input) : []),

@@ -274,7 +274,14 @@ export async function reassembleStagedRepairs(
   const effectivePeriods = originalPeriods.map((artifact) => repairedByPeriod.get(artifact.periodNumber) || artifact);
   const originalAssembly = await assembleStagedLesson(input, blueprint, originalPeriods, plan, false);
   const repairedAssembly = await assembleStagedLesson(input, blueprint, effectivePeriods, plan, true);
-  const originalErrors = validateStagedLesson(input, originalAssembly, blueprint).summary.errors;
-  const repairedErrors = validateStagedLesson(input, repairedAssembly, blueprint).summary.errors;
-  return repairedErrors >= originalErrors ? originalAssembly : repairedAssembly;
+  const originalValidation = validateStagedLesson(input, originalAssembly, blueprint);
+  const repairedValidation = validateStagedLesson(input, repairedAssembly, blueprint);
+  const originalErrors = originalValidation.summary.errors;
+  const repairedErrors = repairedValidation.summary.errors;
+  const originalRepairable = originalValidation.summary.repairableErrors ?? originalErrors;
+  const repairedRepairable = repairedValidation.summary.repairableErrors ?? repairedErrors;
+  const improved =
+    repairedErrors < originalErrors
+    || (repairedErrors === originalErrors && repairedRepairable < originalRepairable);
+  return improved ? repairedAssembly : originalAssembly;
 }

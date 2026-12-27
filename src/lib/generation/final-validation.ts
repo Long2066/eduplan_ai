@@ -102,10 +102,17 @@ export function finalizeStagedLesson(
   const needsAdjustmentDraft = blockingFindings.length > 0 && fatalFindings.length === 0;
   const canPersist = fatalFindings.length === 0;
   const repairApplied = Boolean(assembly.repairApplied);
-  const stillNeedsReview = validation.audit.issues.length > 0
+  const hasCoverageWarning = findings.some(
+    (finding) => finding.severity === "warning" && /-COVERAGE-/i.test(finding.code),
+  );
+  const hasAnyWarning = findings.some((finding) => finding.severity === "warning");
+  const stillNeedsAuditReview = validation.audit.issues.length > 0
     || blockingFindings.length > 0
-    || findings.some((finding) => finding.severity === "warning");
-  const validationStatus = blockingFindings.length || stillNeedsReview ? "needs_adjustment" : "passed";
+    || hasAnyWarning;
+  const requiresTeacherAdjustment = validation.audit.issues.length > 0
+    || blockingFindings.length > 0
+    || hasCoverageWarning;
+  const validationStatus = requiresTeacherAdjustment ? "needs_adjustment" : "passed";
   const lesson = withLessonValidationStatus(assembly.lesson, {
     status: validationStatus,
     checkedAt: validation.checkedAt,
@@ -124,7 +131,7 @@ export function finalizeStagedLesson(
     findings,
     audit: {
       ...validation.audit,
-      status: canPersist && !stillNeedsReview
+      status: canPersist && !stillNeedsAuditReview
         ? repairApplied
           ? "repaired"
           : "passed"
