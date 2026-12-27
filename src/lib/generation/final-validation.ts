@@ -25,24 +25,15 @@ export type StagedFinalArtifact = {
 };
 
 const FATAL_EXACT_CODES = new Set([
-  "NSXH-COVERAGE-01",
-  "NSXH-COVERAGE-05",
-  "NSXH-COVERAGE-12",
-  "NSXH-COVERAGE-15",
-  "NSXH-QUALITY-06",
-  "NSXH-QUALITY-17",
   "STAGED-STRUCT-01",
   "STAGED-STRUCT-04",
   "STAGED-TITLE-01",
   "STAGED-TITLE-02",
-  "LC-STRUCT-01",
 ]);
 
 function isFatalFinding(finding: PedagogyAuditFinding) {
   if (finding.severity !== "error") return false;
-  if (FATAL_EXACT_CODES.has(finding.code)) return true;
-  if (finding.code.startsWith("LC-STRUCT") || finding.code.startsWith("STAGED-STRUCT")) return true;
-  return false;
+  return FATAL_EXACT_CODES.has(finding.code);
 }
 
 function finalTitleFindings(

@@ -296,4 +296,40 @@ describe("staged lesson assembly", () => {
     );
     expect(hasDigital).toBe(true);
   });
+
+  it("auto-heals unassigned required continuityPlan sourceUnits (LC-PLAN-02) and rebalances 4-phase durations to 35 minutes", async () => {
+    const input = lessonInput("Toán");
+    const bp = blueprint("math", {
+      lessonTitle: "Bài 5. Phép cộng",
+      continuityPlan: {
+        sourceUnits: [
+          { unitId: "u-info", label: "Thông tin bài học", required: true, preferredPeriodNumber: 1 },
+          { unitId: "u-bt1", label: "Bài tập 1", required: true, preferredPeriodNumber: 1 },
+        ],
+        clusters: [
+          { clusterId: "c1", label: "Cụm tiết 1", periodNumber: 1, sourceUnitIds: ["u-bt1"] },
+        ],
+      },
+      periods: [],
+    });
+    const mk4 = (pNum: number) =>
+      period(pNum, "math", {
+        activities: [
+          { phase: "Khởi động", title: "KĐ", objective: "Mục tiêu", durationMinutes: 5, teacherActions: ["GV"], studentActions: ["HS"] },
+          { phase: "Khám phá", title: "KP", objective: "Mục tiêu", durationMinutes: 10, teacherActions: ["GV"], studentActions: ["HS"] },
+          { phase: "Luyện tập", title: "LT", objective: "Mục tiêu", durationMinutes: 10, teacherActions: ["GV"], studentActions: ["HS"] },
+          { phase: "Vận dụng", title: "VD", objective: "Mục tiêu", durationMinutes: 5, teacherActions: ["GV"], studentActions: ["HS"] },
+        ],
+      });
+
+    const result = await assembleStagedLesson(input, bp, [mk4(1), mk4(2)], "free");
+    const assignedUnits = (result.lesson.meta.continuityPlan?.clusters || []).flatMap((c) => c.sourceUnitIds);
+    expect(assignedUnits).toContain("u-info");
+    expect(assignedUnits).toContain("u-bt1");
+    const p1TotalMins = (result.lesson.periodPlans?.[0]?.activities || []).reduce(
+      (sum, a) => sum + (a.durationMinutes || 0),
+      0,
+    );
+    expect(p1TotalMins).toBe(35);
+  });
 });

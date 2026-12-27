@@ -6,6 +6,7 @@ import {
   resolveLessonTitle,
 } from "@/lib/lesson-title";
 import { ensureNonEmptyOutcomes, sanitizeMaterials } from "@/lib/lesson-format";
+import { normalizeLessonContinuityPlan } from "@/lib/lesson-continuity";
 import { sanitizeNaturalSocialSourceInventoryForLesson } from "@/lib/natural-social-source-inventory";
 import { bookContext } from "@/lib/subject-prompts";
 import { attachHandwritingVisualsToActivities } from "@/lib/vietnamese-handwriting";
@@ -128,6 +129,116 @@ function mergeOutcomes(primary: unknown, periods: PeriodPlan[]): LessonOutcomes 
   };
 }
 
+function healPeriodActivityDurations(activities: LessonActivity[], targetDuration: number): LessonActivity[] {
+  if (activities.length < 4) return activities;
+  const hasExplicitMinutes = activities.some((act) => Number.isFinite(Number(act.durationMinutes)) && Number(act.durationMinutes) > 0);
+  if (!hasExplicitMinutes) return activities;
+
+  const defaults = [5, Math.max(12, targetDuration - 20), 10, 5];
+  const mins = activities.map((act, idx) => {
+    const raw = Math.round(Number(act.durationMinutes));
+    return Number.isFinite(raw) && raw >= 2 ? raw : (defaults[idx] ?? 5);
+  });
+  let diff = targetDuration - mins.reduce((sum, m) => sum + m, 0);
+  if (diff === 0) return activities;
+
+  const adjustOrder = [1, 2, 3, 0];
+  let guard = 0;
+  while (diff !== 0 && guard < 40) {
+    guard += 1;
+    let changed = false;
+    for (const idx of adjustOrder) {
+      if (idx >= mins.length || diff === 0) continue;
+      if (diff > 0) {
+        mins[idx] += 1;
+        diff -= 1;
+        changed = true;
+      } else if (mins[idx] > (idx === 0 || idx === mins.length - 1 ? 3 : 6)) {
+        mins[idx] -= 1;
+        diff += 1;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  return activities.map((act, idx) => ({
+    ...act,
+    durationMinutes: mins[idx],
+    ...(act.timeBreakdown ? { timeBreakdown: undefined } : {}),
+  }));
+}
+
+function healContinuityPlan(
+  rawPlan: unknown,
+  expectedPeriods: number,
+): LessonPlan["meta"]["continuityPlan"] | undefined {
+  if (!rawPlan || typeof rawPlan !== "object" || Array.isArray(rawPlan)) return undefined;
+  const normalized = normalizeLessonContinuityPlan(rawPlan, expectedPeriods);
+  if (!normalized) return undefined;
+  if (!normalized.sourceUnits.length && !normalized.clusters.length) {
+    return normalized;
+  }
+
+  const validUnitMap = new Map(normalized.sourceUnits.map((u) => [u.unitId, u]));
+  const assignedRequired = new Set<string>();
+  const cleanedClusters = normalized.clusters
+    .map((cluster, idx) => {
+      const pNum = cluster.periodNumber && cluster.periodNumber >= 1 && cluster.periodNumber <= expectedPeriods
+        ? cluster.periodNumber
+        : Math.min(expectedPeriods, (idx % expectedPeriods) + 1);
+      const filteredUnits = cluster.sourceUnitIds.filter((uid) => {
+        const unit = validUnitMap.get(uid);
+        if (!unit) return false;
+        if (!unit.allowReuse && assignedRequired.has(uid)) return false;
+        assignedRequired.add(uid);
+        return true;
+      });
+      return {
+        ...cluster,
+        periodNumber: pNum,
+        sourceUnitIds: filteredUnits,
+      };
+    })
+    .filter((c) => c.sourceUnitIds.length > 0);
+
+  for (const unit of normalized.sourceUnits) {
+    if (unit.required === false || assignedRequired.has(unit.unitId)) continue;
+    const targetPeriod = unit.preferredPeriodNumber && unit.preferredPeriodNumber >= 1 && unit.preferredPeriodNumber <= expectedPeriods
+      ? unit.preferredPeriodNumber
+      : 1;
+    const existingCluster = cleanedClusters.find((c) => c.periodNumber === targetPeriod) || cleanedClusters[0];
+    if (existingCluster) {
+      existingCluster.sourceUnitIds.push(unit.unitId);
+    } else {
+      cleanedClusters.push({
+        clusterId: `cluster-auto-p${targetPeriod}`,
+        label: unit.label || `Cụm nội dung tiết ${targetPeriod}`,
+        sourceUnitIds: [unit.unitId],
+        periodNumber: targetPeriod,
+        mustStayTogether: true,
+        prerequisiteClusterIds: [],
+      });
+    }
+    assignedRequired.add(unit.unitId);
+  }
+
+  const clusterPeriodById = new Map(cleanedClusters.map((c) => [c.clusterId, c.periodNumber || 1]));
+  const finalClusters = cleanedClusters.map((c) => ({
+    ...c,
+    prerequisiteClusterIds: (c.prerequisiteClusterIds || []).filter((preId) => {
+      if (preId === c.clusterId) return false;
+      const prePeriod = clusterPeriodById.get(preId);
+      return prePeriod !== undefined && prePeriod <= (c.periodNumber || 1);
+    }),
+  }));
+
+  return {
+    ...normalized,
+    clusters: finalClusters,
+  };
+}
+
 function materialDefaults(subjectKind: StagedBlueprintArtifact["subjectKind"]) {
   if (subjectKind === "math") {
     return {
@@ -180,12 +291,13 @@ function validateAndOrderPeriods(
     if (!Array.isArray(artifact.period.activities) || !artifact.period.activities.length) {
       throw new Error(`Không thể ghép giáo án: tiết ${expectedNumber} chưa có hoạt động.`);
     }
+    const targetDuration = positiveInteger(input.duration, 35);
     return {
       ...artifact.period,
       periodNumber: expectedNumber,
       focus: nonEmptyString(artifact.period.focus) || `Tiết ${expectedNumber}: ${input.lessonTitle || input.subject}`,
       outcomes: ensureNonEmptyOutcomes(artifact.period.outcomes, artifact.period.focus || input.lessonTitle || input.subject),
-      activities: artifact.period.activities as LessonActivity[],
+      activities: healPeriodActivityDurations(artifact.period.activities as LessonActivity[], targetDuration),
       handoff: artifact.handoff || artifact.period.handoff || undefined,
     };
   });
@@ -277,7 +389,7 @@ export async function assembleStagedLesson(
         blueprintArtifact.classification as any,
       )
     : blueprint.sourceInventory || blueprintArtifact.sourceInventory;
-  const continuityPlan = blueprint.continuityPlan;
+  const continuityPlan = healContinuityPlan(blueprint.continuityPlan, processedPeriods.length);
 
   const lesson: LessonPlan = {
     generalInfo: {

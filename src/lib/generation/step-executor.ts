@@ -95,7 +95,7 @@ const PARALLEL_PERIOD_MAX_BATCH = 4;
 function stagedStepTimeoutMs(stage?: GenerationJob["currentStage"]) {
   const defaultTimeout = stage === "blueprint"
     ? Number(process.env.GENERATION_BLUEPRINT_STEP_TIMEOUT_MS || 240_000)
-    : stage === "period-generation"
+    : stage === "period-generation" || stage === "repair"
       ? Number(process.env.GENERATION_PERIOD_STEP_TIMEOUT_MS || 220_000)
       : Number(process.env.GENERATION_STEP_TIMEOUT_MS || 150_000);
   const configured = Number.isFinite(defaultTimeout) ? defaultTimeout : 150_000;
@@ -674,7 +674,7 @@ async function finalizeStagedRepairs(job: GenerationJob, validation: StagedValid
   await writeGenerationJobArtifact(job.id, { kind: "assembly" }, reassembled);
 }
 
-async function executeRepairStep(job: GenerationJob, owner: string) {
+async function executeRepairStep(job: GenerationJob, owner: string, parallelPeriods = false) {
   const validation = await requiredValidationArtifact(job.id);
   const total = validation.repairTargets.length;
   if (validation.route !== "repair" || total === 0) {
@@ -696,6 +696,91 @@ async function executeRepairStep(job: GenerationJob, owner: string) {
       currentStage: "final-validation",
       stageCursor: { position: 0, total: 1 },
       progress: progressAfterUnit(job, "Đã áp dụng toàn bộ bản sửa. Đang chờ kiểm tra cuối."),
+      error: null,
+    });
+    return;
+  }
+
+  const batchCount = parallelPeriods && total > 1
+    ? Math.min(PARALLEL_PERIOD_MAX_BATCH, total - position)
+    : 1;
+
+  if (batchCount > 1) {
+    const batchIndices = Array.from({ length: batchCount }, (_, offset) => position + offset);
+    const existingList = await Promise.all(
+      batchIndices.map((idx) =>
+        readGenerationJobArtifact<StagedRepairArtifact>(job.id, { kind: "repair", sequence: idx + 1 }),
+      ),
+    );
+    const missingIndices = batchIndices.filter((_, i) => !existingList[i]);
+
+    if (missingIndices.length > 0) {
+      const [persistedInput, ocr, blueprint, assembly] = await Promise.all([
+        requiredInputArtifact(job.id),
+        requiredOcrArtifact(job.id),
+        requiredBlueprintArtifact(job.id),
+        requiredAssemblyArtifact(job.id),
+      ]);
+      const input = lessonInputFromPersisted(persistedInput);
+      const strategy = getPlanModelStrategy(job.quotaReservation?.plan || "free");
+
+      await Promise.all(
+        missingIndices.map(async (idx) => {
+          const sequence = idx + 1;
+          const target = validation.repairTargets[idx]!;
+          const currentPeriod = assembly.lesson.periodPlans?.find(
+            (period) => period.periodNumber === target.periodNumber,
+          );
+          if (!currentPeriod) throw new Error(`Không tìm thấy tiết ${target.periodNumber} trong giáo án đã ghép.`);
+          const previousHandoff = target.periodNumber > 1
+            ? assembly.lesson.periodPlans?.find((period) => period.periodNumber === target.periodNumber - 1)?.handoff || null
+            : null;
+          const findingCodes = new Set(target.findingCodes);
+          const findings = validation.findings.filter((finding) =>
+            findingCodes.has(finding.code)
+            && (finding.periodNumber === undefined || finding.periodNumber === target.periodNumber),
+          );
+          if (!findings.length) throw new Error(`Không tìm thấy chi tiết lỗi cần sửa cho tiết ${target.periodNumber}.`);
+          const repaired = await repairStagedPeriod(
+            input,
+            ocr.text,
+            blueprint,
+            currentPeriod,
+            previousHandoff,
+            findings,
+            sequence,
+            strategy,
+          );
+          await writeGenerationJobArtifact(job.id, { kind: "repair", sequence }, repaired);
+        }),
+      );
+    }
+
+    const nextPosition = position + batchCount;
+    const lastTarget = validation.repairTargets[nextPosition - 1]!;
+    if (nextPosition < total) {
+      await updateWithLeaseOrThrow(job.id, job.uid, owner, {
+        status: "waiting_next_step",
+        currentStage: "repair",
+        stageCursor: { position: nextPosition, total },
+        progress: {
+          ...job.progress,
+          currentPeriod: lastTarget.periodNumber,
+          message: `Đã tự sửa song song ${nextPosition}/${total} tiết. Đang hoàn thiện các tiết còn lại.`,
+        },
+        error: null,
+      });
+      return;
+    }
+
+    await finalizeStagedRepairs(job, validation);
+    const progress = progressAfterUnits(job, batchCount, "Đã tự sửa và ghép hoàn chỉnh toàn bộ giáo án. Đang kiểm tra cuối.");
+    progress.currentPeriod = lastTarget.periodNumber;
+    await updateWithLeaseOrThrow(job.id, job.uid, owner, {
+      status: "waiting_next_step",
+      currentStage: "final-validation",
+      stageCursor: { position: 0, total: 1 },
+      progress,
       error: null,
     });
     return;
@@ -1128,7 +1213,7 @@ export async function advanceStagedGenerationJob(
         if (job.currentStage === "period-generation") return executePeriodGenerationStep(job, owner, options?.parallelPeriods === true);
         if (job.currentStage === "assembly") return executeAssemblyStep(job, owner);
         if (job.currentStage === "subject-validation") return executeSubjectValidationStep(job, owner);
-        if (job.currentStage === "repair") return executeRepairStep(job, owner);
+        if (job.currentStage === "repair") return executeRepairStep(job, owner, options?.parallelPeriods === true);
         if (job.currentStage === "final-validation") return executeFinalValidationStep(job, owner);
         if (job.currentStage === "persistence") return executePersistenceStep(job, owner);
         return executeQuotaSettlementStep(job, owner);

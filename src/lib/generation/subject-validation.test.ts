@@ -379,4 +379,26 @@ describe("staged subject validation", () => {
     expect(mathMissing?.message).toContain("? - 18 = 42");
     expect(mathResult.route).toBe("repair");
   });
+
+  it("does not emit STAGED-STRUCT-02 when periodPlans contain cropped SGK teacherVisuals deduplicated from top-level activities", () => {
+    const artInput = lessonInput("Mĩ thuật");
+    const artLesson = lesson("Mĩ thuật");
+    artLesson.periodPlans![0].activities[1].teacherVisuals = [
+      {
+        id: "vis-1",
+        caption: "Hình minh họa SGK",
+        dataUrl: "/api/taphuan/crop?bookKey=lop-5-mi-thuat&page=19&box=80,60,520,940",
+        widthPx: 900,
+        heightPx: 600,
+      },
+    ];
+    // Top-level activities omit teacherVisuals to prevent duplicate bytes in Firestore
+    artLesson.activities = artLesson.periodPlans!.flatMap((p) =>
+      p.activities.map(({ teacherVisuals: _omit, ...rest }) => rest),
+    );
+
+    const result = validateStagedLesson(artInput, assembly("default", artLesson), blueprint("default"));
+    expect(result.findings.find((f) => f.code === "STAGED-STRUCT-02")).toBeUndefined();
+    expect(result.route).toBe("final-validation");
+  });
 });

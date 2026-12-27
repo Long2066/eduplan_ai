@@ -85,6 +85,10 @@ function structuralFinding(
   return { code, severity: "error", message, autoFixable, ...location };
 }
 
+function stripVisualsForComparison(activities: LessonPlan["activities"]) {
+  return (activities || []).map(({ teacherVisuals: _omitVisuals, ...rest }) => rest);
+}
+
 function structuralFindings(lesson: LessonPlan, input: LessonInput) {
   const findings: PedagogyAuditFinding[] = [];
   const expectedPeriods = positiveInteger(input.periods);
@@ -98,7 +102,10 @@ function structuralFindings(lesson: LessonPlan, input: LessonInput) {
   }
 
   const mergedActivities = periods.flatMap((period) => period.activities || []);
-  if (JSON.stringify(lesson.activities || []) !== JSON.stringify(mergedActivities)) {
+  if (
+    JSON.stringify(stripVisualsForComparison(lesson.activities || []))
+    !== JSON.stringify(stripVisualsForComparison(mergedActivities))
+  ) {
     findings.push(structuralFinding(
       "STAGED-STRUCT-02",
       "Danh sách activities toàn bài chưa khớp thứ tự hoạt động trong periodPlans.",

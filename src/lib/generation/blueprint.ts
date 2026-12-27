@@ -326,12 +326,12 @@ async function runBlueprintPipeline<T>(
   const effectiveInput = { ...input, lessonTitle: lockedTitle };
   const sourceFactsStrategy = blueprintSubstepStrategy(
     strategy.blueprint,
-    envPositiveInteger("BLUEPRINT_SOURCE_FACTS_TIMEOUT_MS", 45_000),
+    envPositiveInteger("BLUEPRINT_SOURCE_FACTS_TIMEOUT_MS", 75_000),
     envPositiveInteger("BLUEPRINT_SOURCE_FACTS_MAX_OUTPUT_TOKENS", 6_000),
   );
   const lessonMapStrategy = blueprintSubstepStrategy(
     strategy.blueprint,
-    envPositiveInteger("BLUEPRINT_LESSON_MAP_TIMEOUT_MS", 45_000),
+    envPositiveInteger("BLUEPRINT_LESSON_MAP_TIMEOUT_MS", 75_000),
     envPositiveInteger("BLUEPRINT_LESSON_MAP_MAX_OUTPUT_TOKENS", 7_000),
   );
 
@@ -509,7 +509,7 @@ export async function generateStagedBlueprint(
     try {
       const defaultBpStrategy = blueprintSubstepStrategy(
         strategy.blueprint,
-        envPositiveInteger("BLUEPRINT_DEFAULT_TIMEOUT_MS", 45_000),
+        envPositiveInteger("BLUEPRINT_DEFAULT_TIMEOUT_MS", 75_000),
         envPositiveInteger("BLUEPRINT_DEFAULT_MAX_OUTPUT_TOKENS", 4_500),
       );
       const defaultBpResult = await fetchAiJsonContent(defaultBpStrategy, [
