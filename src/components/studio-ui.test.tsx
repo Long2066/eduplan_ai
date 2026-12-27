@@ -9,6 +9,7 @@ import { LessonForm } from "@/components/lesson-form";
 import { TaphuanLessonSelector } from "@/components/taphuan-lesson-selector";
 import { LiveGenerationPipeline } from "@/components/live-generation-pipeline";
 import { StudioHeroBanner } from "@/components/studio-hero-banner";
+import { stagedJobToLiveProgress } from "@/lib/generation/live-progress";
 import { humanizeAuditIssue } from "@/lib/pedagogy-audit-presentation";
 import { defaultLessonInput } from "@/lib/defaults";
 import { SAMPLE_DEMO_AUDIT, SAMPLE_DEMO_LESSON } from "@/lib/sample-lesson";
@@ -192,5 +193,38 @@ describe("EduPlan AI Studio UI Overhaul", () => {
     expect(html).toContain("studio-drum-spin");
     expect(html).toContain("studio-banner-left.webp");
     expect(html).toContain("studio-banner-right.webp");
+  });
+
+  it("maps staged generation job updates cleanly into unified LiveGenerationPipeline with cancel button", () => {
+    const mapped = stagedJobToLiveProgress({
+      status: "running",
+      currentStage: "period-generation",
+      progress: {
+        percent: 62,
+        message: "Đã tạo song song đến tiết 2/4.",
+        currentPeriod: 2,
+        totalPeriods: 4,
+      },
+      stageCursor: { position: 2, total: 4 },
+      inputSummary: { subject: "Mĩ thuật", grade: "Lớp 5", lessonTitle: "Gia đình", periods: 4 },
+    });
+    expect(mapped.stage).toBe("draft");
+    expect(mapped.percent).toBe(62);
+    expect(mapped.periodNumber).toBe(2);
+    expect(mapped.totalPeriods).toBe(4);
+
+    const html = renderToStaticMarkup(
+      <LiveGenerationPipeline
+        progress={mapped}
+        history={[{ ...mapped, elapsedSeconds: 45 }]}
+        input={{ grade: "Lớp 5", subject: "Mĩ thuật", lessonTitle: "Gia đình", periods: 4, duration: 35 }}
+        onCancel={() => undefined}
+        stagedNote="Giữ tab trình duyệt mở để tiến trình chạy liên tục."
+      />,
+    );
+    expect(html).toContain("62%");
+    expect(html).toContain("Tiết 2/4");
+    expect(html).toContain("Hủy yêu cầu");
+    expect(html).toContain("Giữ tab trình duyệt mở");
   });
 });

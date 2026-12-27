@@ -126,3 +126,15 @@ export function validateGenerationOcrAsset(value: unknown): UploadedAsset {
   }
   return asset;
 }
+
+export function validateGenerationOcrAssets(value: unknown): UploadedAsset[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 4) {
+    throw new GenerationJobRequestError("Lô ảnh OCR phải gồm từ 1 đến 4 ảnh hợp lệ.", "INVALID_GENERATION_OCR_ASSET");
+  }
+  const assets = value.map((item) => validateGenerationOcrAsset(item));
+  const imagePayloadError = validateLessonImagePayload(assets);
+  if (imagePayloadError) {
+    throw new GenerationJobRequestError(imagePayloadError, "INVALID_GENERATION_OCR_ASSET", 413);
+  }
+  return assets;
+}

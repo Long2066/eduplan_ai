@@ -27,6 +27,9 @@ type LessonPreviewProps = {
   onLoadSampleLesson?: () => void;
   showSgkComparison?: boolean;
   onCloseSgkComparison?: () => void;
+  onCancelGeneration?: () => void;
+  isCancellingGeneration?: boolean;
+  stagedGenerationNote?: string;
 };
 
 const blank = "................................";
@@ -372,6 +375,9 @@ export function LessonPreview({
   onLoadSampleLesson,
   showSgkComparison = false,
   onCloseSgkComparison,
+  onCancelGeneration,
+  isCancellingGeneration = false,
+  stagedGenerationNote,
 }: LessonPreviewProps) {
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [previewZoom, setPreviewZoom] = useState(0.7);
@@ -410,6 +416,9 @@ export function LessonPreview({
         input={lessonInput}
         uploadedAssets={uploadedAssets}
         useTeacherGuide={useTeacherGuide}
+        onCancel={onCancelGeneration}
+        isCancelling={isCancellingGeneration}
+        stagedNote={stagedGenerationNote}
       />
     );
   }

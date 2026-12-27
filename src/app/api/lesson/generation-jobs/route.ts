@@ -15,8 +15,20 @@ import {
   createStagedGenerationJob,
   serializeGenerationJob,
 } from "@/lib/generation/job-service";
+import {
+  STAGED_V1_PIPELINE_VERSION,
+  STAGED_V2_PIPELINE_VERSION,
+  type GenerationPipelineVersion,
+} from "@/lib/generation/job-types";
 
 export const runtime = "nodejs";
+
+function resolveNewStagedPipelineVersion(): GenerationPipelineVersion {
+  const configured = process.env.GENERATION_STAGED_VERSION?.trim().toLowerCase();
+  return configured === STAGED_V2_PIPELINE_VERSION
+    ? STAGED_V2_PIPELINE_VERSION
+    : STAGED_V1_PIPELINE_VERSION;
+}
 
 export async function POST(request: Request) {
   const disabledResponse = stagedGenerationDisabledResponse();
@@ -39,7 +51,13 @@ export async function POST(request: Request) {
       "staged",
       generationInputFingerprint(input),
     );
-    const result = await createStagedGenerationJob(user, input, idempotencyKey, security);
+    const result = await createStagedGenerationJob(
+      user,
+      input,
+      idempotencyKey,
+      security,
+      resolveNewStagedPipelineVersion(),
+    );
     return NextResponse.json({
       job: serializeGenerationJob(result.job),
       created: result.created,

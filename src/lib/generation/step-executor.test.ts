@@ -1515,4 +1515,84 @@ describe("staged generation step executor", () => {
       .rejects.toMatchObject({ code: "GENERATION_JOB_LEASE_LOST" });
     expect(storeMocks.releaseGenerationJobLease).toHaveBeenCalledOnce();
   });
+
+  it("processes a batch of OCR images in parallel when ocrAssets array is provided", async () => {
+    const current = job("ocr", { stageCursor: { position: 0, total: 2 } });
+    const updated = job("source-preparation", { stageCursor: { position: 0, total: 1 } });
+    const assets: PersistedGenerationInput["uploadedAssets"] = [
+      { id: "asset-1", name: "page-1.png", type: "image", mimeType: "image/png" },
+      { id: "asset-2", name: "page-2.png", type: "image", mimeType: "image/png" },
+    ];
+    const page1 = { index: 1, assetId: "asset-1", assetName: "page-1.png", text: "Nội dung trang SGK số 1 đủ dài để vượt kiểm tra.", sourceHash: "h1", cacheHit: false, model: "ocr-m" };
+    const page2 = { index: 2, assetId: "asset-2", assetName: "page-2.png", text: "Nội dung trang SGK số 2 đủ dài để vượt kiểm tra.", sourceHash: "h2", cacheHit: false, model: "ocr-m" };
+    storeMocks.getGenerationJobForUser.mockResolvedValueOnce(current).mockResolvedValueOnce(updated);
+    storeMocks.readGenerationJobArtifact
+      .mockResolvedValueOnce({ payload: persistedInput(assets) })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ payload: page1 })
+      .mockResolvedValueOnce({ payload: page2 });
+    ocrMocks.runOpenAiOcrAsset
+      .mockResolvedValueOnce({ text: page1.text, sourceHash: "h1", cacheHit: false, model: "ocr-m" })
+      .mockResolvedValueOnce({ text: page2.text, sourceHash: "h2", cacheHit: false, model: "ocr-m" });
+
+    const submitted = [
+      { id: "asset-1", name: "page-1.png", type: "image" as const, dataUrl: "data:image/png;base64,YWJj" },
+      { id: "asset-2", name: "page-2.png", type: "image" as const, dataUrl: "data:image/png;base64,ZGVm" },
+    ];
+    const result = await advanceStagedGenerationJob("user-1", "job-1", submitted[0], { ocrAssets: submitted });
+
+    expect(result.currentStage).toBe("source-preparation");
+    expect(ocrMocks.runOpenAiOcrAsset).toHaveBeenCalledTimes(2);
+    expect(storeMocks.writeGenerationJobArtifact).toHaveBeenCalledWith(
+      "job-1",
+      { kind: "ocr" },
+      expect.objectContaining({ pageCount: 2, sourceHashes: ["h1", "h2"] }),
+    );
+  });
+
+  it("generates multiple periods in parallel with blueprint handoffs when parallelPeriods is enabled", async () => {
+    const current = job("period-generation", { stageCursor: { position: 0, total: 2 } });
+    const updated = job("assembly", { stageCursor: { position: 0, total: 1 } });
+    const blueprint = {
+      subjectKind: "math",
+      mode: "chunked",
+      blueprint: {
+        periods: [
+          { periodNumber: 1, focus: "Khám phá phép cộng", objectives: ["Hiểu quy tắc"], handoffToNext: "Luyện tập nâng cao tiết 2" },
+          { periodNumber: 2, focus: "Luyện tập phép cộng", objectives: ["Giải toán có lời văn"] },
+        ],
+      },
+    };
+    storeMocks.getGenerationJobForUser.mockResolvedValueOnce(current).mockResolvedValueOnce(updated);
+    storeMocks.readGenerationJobArtifact
+      .mockResolvedValueOnce({ payload: persistedInput() })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ payload: { text: "OCR", sourceHashes: [] } })
+      .mockResolvedValueOnce({ payload: blueprint });
+    stageMocks.generateStagedPeriod
+      .mockResolvedValueOnce({ subjectKind: "math", periodNumber: 1, model: "m", provider: "gateway", fallbackUsed: false, period: { periodNumber: 1, focus: "Tiết 1", activities: [{}] }, handoff: { learned: "T1" } })
+      .mockResolvedValueOnce({ subjectKind: "math", periodNumber: 2, model: "m", provider: "gateway", fallbackUsed: false, period: { periodNumber: 2, focus: "Tiết 2", activities: [{}] }, handoff: { learned: "T2" } });
+
+    const result = await advanceStagedGenerationJob("user-1", "job-1", undefined, { parallelPeriods: true });
+
+    expect(result.currentStage).toBe("assembly");
+    expect(stageMocks.generateStagedPeriod).toHaveBeenCalledTimes(2);
+    expect(stageMocks.generateStagedPeriod).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      "OCR",
+      blueprint,
+      2,
+      expect.objectContaining({ nextBridge: "Luyện tập nâng cao tiết 2" }),
+      expect.anything(),
+    );
+    expect(storeMocks.updateLeasedGenerationJob).toHaveBeenCalledWith(
+      "job-1",
+      "user-1",
+      expect.any(String),
+      expect.objectContaining({ currentStage: "assembly", stageCursor: { position: 0, total: 1 } }),
+    );
+  });
 });

@@ -53,7 +53,7 @@ import {
   loadEffectiveClientGenerationPipelineMode,
 } from "@/lib/generation/client-pipeline-mode";
 import { lessonNeedsAdjustment } from "@/lib/lesson-validation-status";
-import type { LiveGenerationProgressEvent } from "@/lib/generation/live-progress";
+import { stagedJobToLiveProgress, type LiveGenerationProgressEvent } from "@/lib/generation/live-progress";
 import type { FormErrors, LessonInput, LessonPlan, LessonStyle, PedagogyAudit } from "@/types/lesson";
 
 const DRAFT_KEY = "eduplan-ai.lesson-input.v1";
@@ -203,6 +203,7 @@ export default function Home() {
     CLIENT_GENERATION_PIPELINE_MODE === "legacy",
   );
   const generationRunnerRef = useRef<AbortController | null>(null);
+  const generationStartedAtRef = useRef<number>(Date.now());
   const resumedUserRef = useRef<string | null>(null);
 
   async function loadCurrentUser() {
@@ -310,8 +311,27 @@ export default function Home() {
     return job.status === "completed" || job.status === "failed" || job.status === "cancelled";
   }
 
+  function pushLiveProgress(progressEvent: LiveGenerationProgressEvent) {
+    setLiveProgress(progressEvent);
+    const elapsedSeconds = Math.max(0, Math.floor((Date.now() - generationStartedAtRef.current) / 1000));
+    setLiveProgressHistory((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.stage === progressEvent.stage && last.label === progressEvent.label) {
+        return [...prev.slice(0, -1), { ...progressEvent, elapsedSeconds }];
+      }
+      return [...prev, { ...progressEvent, elapsedSeconds }];
+    });
+  }
+
   function handleStagedJobUpdate(job: ClientGenerationJob) {
     setGenerationJob(job);
+    pushLiveProgress(
+      stagedJobToLiveProgress(job, {
+        subject: input.subject,
+        lessonTitle: input.lessonTitle,
+        periods: input.periods,
+      }),
+    );
     if (!user) return;
     if (isTerminalGenerationJob(job)) {
       clearActiveStagedGeneration(user.uid, job.id);
@@ -346,8 +366,18 @@ export default function Home() {
     if (!user || generationRunnerRef.current) return;
     const controller = new AbortController();
     generationRunnerRef.current = controller;
+    generationStartedAtRef.current = Date.now();
     setIsGenerating(true);
     setGenerationError("");
+    if (generationJob && generationJob.id === jobId) {
+      const resumedEvent = stagedJobToLiveProgress(generationJob, {
+        subject: input.subject,
+        lessonTitle: input.lessonTitle,
+        periods: input.periods,
+      });
+      setLiveProgress(resumedEvent);
+      setLiveProgressHistory([{ ...resumedEvent, elapsedSeconds: 0 }]);
+    }
 
     try {
       const token = await resolveFirebaseIdToken();
@@ -484,6 +514,7 @@ export default function Home() {
     setShowSgkComparison(false);
     setMobileTab("preview");
     const genStartedAt = Date.now();
+    generationStartedAtRef.current = genStartedAt;
     const initialProgressEvent: LiveGenerationProgressEvent = {
       stage: "ocr",
       percent: 6,
@@ -1090,7 +1121,7 @@ export default function Home() {
               </div>
             ) : null}
 
-            {generationJob ? (
+            {generationJob && !isGenerating && generationJob.status !== "completed" ? (
               <GenerationProgressCard
                 job={generationJob}
                 isActive={isGenerating}
@@ -1143,6 +1174,22 @@ export default function Home() {
                 onLoadSampleLesson={handleLoadSampleLesson}
                 showSgkComparison={showSgkComparison}
                 onCloseSgkComparison={() => setShowSgkComparison(false)}
+                onCancelGeneration={
+                  generationJob && !isTerminalGenerationJob(generationJob)
+                    ? () => { void handleCancelStagedGeneration(); }
+                    : undefined
+                }
+                isCancellingGeneration={isCancellingGeneration}
+                stagedGenerationNote={
+                  generationJob && !isTerminalGenerationJob(generationJob)
+                    ? `Lưu ý: Đóng tab trình duyệt sẽ tạm ngắt phiên gửi yêu cầu; khi mở lại hệ thống tự tiếp tục từ trạm lưu gần nhất.${
+                        generationJob.currentStage === "ocr" &&
+                        generationJob.stageCursor.position < generationJob.stageCursor.total
+                          ? " Nếu đang xử lý ảnh SGK, vui lòng giữ nguyên tab để hoàn tất nhận diện trang sách."
+                          : ""
+                      }`
+                    : undefined
+                }
               />
             </div>
           </div>

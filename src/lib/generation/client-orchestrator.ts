@@ -259,17 +259,51 @@ export async function getStagedGenerationJobClient(
   return result.job;
 }
 
+const MAX_OCR_BATCH_ASSETS = 4;
+const MAX_OCR_BATCH_BYTES = 2_400_000;
+
+export function selectOcrAssetBatch(
+  ocrAssets: UploadedAsset[],
+  startIndex: number,
+  maxCount = MAX_OCR_BATCH_ASSETS,
+  maxBytes = MAX_OCR_BATCH_BYTES,
+): UploadedAsset[] {
+  const first = ocrAssets[startIndex];
+  if (!first) return [];
+  const batch: UploadedAsset[] = [first];
+  let totalBytes = JSON.stringify(first).length;
+  for (let i = startIndex + 1; i < ocrAssets.length && batch.length < maxCount; i += 1) {
+    const candidate = ocrAssets[i];
+    if (!candidate) break;
+    const candidateBytes = JSON.stringify(candidate).length;
+    if (totalBytes + candidateBytes > maxBytes) break;
+    batch.push(candidate);
+    totalBytes += candidateBytes;
+  }
+  return batch;
+}
+
 export async function advanceStagedGenerationJobClient(
   jobId: string,
-  options: ClientRequestOptions & { ocrAsset?: UploadedAsset },
+  options: ClientRequestOptions & { ocrAsset?: UploadedAsset; ocrAssets?: UploadedAsset[] },
 ) {
-  const hasOcrAsset = Boolean(options.ocrAsset);
+  const batch = options.ocrAssets && options.ocrAssets.length > 0
+    ? options.ocrAssets
+    : options.ocrAsset
+      ? [options.ocrAsset]
+      : [];
+  const hasPayload = batch.length > 0;
+  const body = batch.length > 1
+    ? JSON.stringify({ assets: batch })
+    : batch.length === 1
+      ? JSON.stringify({ asset: batch[0] })
+      : undefined;
   const result = await requestJson<{ job: ClientGenerationJob }>(
     "/api/lesson/generation-jobs/" + encodeURIComponent(jobId) + "/advance",
     {
       method: "POST",
-      headers: authHeaders(options.authToken, hasOcrAsset ? { "Content-Type": "application/json" } : {}),
-      ...(hasOcrAsset ? { body: JSON.stringify({ asset: options.ocrAsset }) } : {}),
+      headers: authHeaders(options.authToken, hasPayload ? { "Content-Type": "application/json" } : {}),
+      ...(body ? { body } : {}),
       cache: "no-store",
       signal: options.signal,
     },
@@ -377,17 +411,25 @@ export async function continueStagedGeneration(
       throw new StagedGenerationTerminalError(job);
     }
     try {
-      const ocrAsset = job.currentStage === "ocr"
-        ? ocrAssets[job.stageCursor.position]
-        : undefined;
-      if (job.currentStage === "ocr" && job.stageCursor.position < job.stageCursor.total && !ocrAsset) {
+      const ocrBatch = job.currentStage === "ocr" && job.stageCursor.position < job.stageCursor.total
+        ? selectOcrAssetBatch(
+            ocrAssets.slice(0, job.stageCursor.total),
+            job.stageCursor.position,
+            job.pipelineVersion === "staged-v2" ? 1 : MAX_OCR_BATCH_ASSETS,
+          )
+        : [];
+      if (job.currentStage === "ocr" && job.stageCursor.position < job.stageCursor.total && ocrBatch.length === 0) {
         throw new StagedGenerationApiError(
           `Cần tải lại ảnh SGK ${job.stageCursor.position + 1}/${job.stageCursor.total} để tiếp tục OCR.`,
           "GENERATION_OCR_ASSET_REQUIRED",
           409,
         );
       }
-      const nextJob = await advanceStagedGenerationJobClient(job.id, { ...options, ocrAsset });
+      const nextJob = await advanceStagedGenerationJobClient(job.id, {
+        ...options,
+        ocrAsset: ocrBatch.length === 1 ? ocrBatch[0] : undefined,
+        ocrAssets: ocrBatch.length > 1 ? ocrBatch : undefined,
+      });
       const nextPositionKey = jobPositionKey(nextJob);
       if (nextPositionKey === positionKey) {
         retriesAtPosition += 1;

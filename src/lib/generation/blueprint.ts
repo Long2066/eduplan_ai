@@ -503,6 +503,68 @@ export async function generateStagedBlueprint(
   }
 
   const lockedTitle = lockedPipelineLessonTitle(input, sourceTruth);
+  const totalPeriods = Math.max(1, Number(input.periods || 1));
+  const hasRichSource = Boolean(ocrText.trim() || input.teacherGuideContext?.trim());
+  if (totalPeriods > 1 && hasRichSource) {
+    try {
+      const defaultBpStrategy = blueprintSubstepStrategy(
+        strategy.blueprint,
+        envPositiveInteger("BLUEPRINT_DEFAULT_TIMEOUT_MS", 45_000),
+        envPositiveInteger("BLUEPRINT_DEFAULT_MAX_OUTPUT_TOKENS", 4_500),
+      );
+      const defaultBpResult = await fetchAiJsonContent(defaultBpStrategy, [
+        {
+          role: "system",
+          content: "Bạn chỉ trả JSON hợp lệ. Lập khung phân bổ nhất quán giữa các tiết cho Kế hoạch bài dạy tiểu học; tuyệt đối chưa viết kịch bản chi tiết.",
+        },
+        {
+          role: "user",
+          content: `Lập khung phân bổ cho môn ${input.subject} (${input.grade}), tên bài bất biến "${lockedTitle}", tổng cộng ${totalPeriods} tiết (${input.duration || 35} phút/tiết).
+Ngữ liệu nguồn SGK/SGV:
+${groundedSourceText.slice(0, 12000)}
+
+Yêu cầu bắt buộc:
+- Phân chia rõ ràng, KHÔNG trùng lặp nội dung/bài tập/sản phẩm giữa ${totalPeriods} tiết.
+- Mỗi tiết ghi rõ: periodNumber (1..${totalPeriods}), focus (trọng tâm tiết), sgkSection (phần/mục/bài tập SGK phụ trách), objectives (2-3 mục tiêu riêng), keyActivities (2-4 ý ngắn cho 4 pha Khởi động/Khám phá/Luyện tập/Vận dụng), handoffToNext (cầu nối cụ thể chuyển sang tiết tiếp theo; tiết cuối ghi tổng kết vận dụng).
+- Trả đúng JSON:
+{
+  "subject": "${input.subject}",
+  "lessonTitle": "${lockedTitle}",
+  "periodsCount": ${totalPeriods},
+  "sharedOutcomes": { "knowledgeAndSkills": string[], "generalCompetencies": string[], "specificCompetencies": string[], "qualities": string[] },
+  "periods": [
+    { "periodNumber": 1, "focus": string, "sgkSection": string, "objectives": string[], "keyActivities": string[], "handoffToNext": string }
+  ]
+}`,
+        },
+      ]);
+      const parsed = withLockedTitle(
+        objectValue(extractAiJsonValue<Record<string, unknown>>(defaultBpResult.content)),
+        lockedTitle,
+      );
+      const rawPeriods = Array.isArray(parsed.periods) ? parsed.periods : [];
+      if (rawPeriods.length >= totalPeriods) {
+        return {
+          subjectKind,
+          mode: "chunked",
+          model: defaultBpResult.model,
+          provider: defaultBpResult.provider,
+          fallbackUsed: defaultBpResult.fallbackUsed,
+          promptSource: ocrText ? "ocr" : "input-only",
+          sourceTruth,
+          blueprint: {
+            ...parsed,
+            subject: input.subject,
+            lessonTitle: lockedTitle,
+            periods: rawPeriods.slice(0, totalPeriods),
+          },
+        };
+      }
+    } catch {
+      // Fallback safely to direct-generation if the fast default blueprint fails.
+    }
+  }
+
   return {
     subjectKind,
     mode: "direct-generation",
@@ -514,7 +576,7 @@ export async function generateStagedBlueprint(
     blueprint: {
       subject: input.subject,
       lessonTitle: lockedTitle,
-      periods: Math.max(1, Number(input.periods || 1)),
+      periods: totalPeriods,
       directGeneration: true,
     },
   };

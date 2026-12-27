@@ -63,7 +63,7 @@ import type {
   GenerationJobProgress,
   PersistedGenerationInput,
 } from "@/lib/generation/job-types";
-import type { UploadedAsset } from "@/types/lesson";
+import type { PeriodPlan, UploadedAsset } from "@/types/lesson";
 
 export type StagedOcrPageArtifact = {
   index: number;
@@ -84,23 +84,75 @@ export type StagedOcrArtifact = {
   pageCount: number;
 };
 
+export type AdvanceStagedOptions = {
+  ocrAssets?: UploadedAsset[];
+  parallelPeriods?: boolean;
+};
+
+const PARALLEL_OCR_MAX_BATCH = 4;
+const PARALLEL_PERIOD_MAX_BATCH = 4;
+
 function stagedStepTimeoutMs(stage?: GenerationJob["currentStage"]) {
   const defaultTimeout = stage === "blueprint"
     ? Number(process.env.GENERATION_BLUEPRINT_STEP_TIMEOUT_MS || 240_000)
-    : Number(process.env.GENERATION_STEP_TIMEOUT_MS || 150_000);
+    : stage === "period-generation"
+      ? Number(process.env.GENERATION_PERIOD_STEP_TIMEOUT_MS || 220_000)
+      : Number(process.env.GENERATION_STEP_TIMEOUT_MS || 150_000);
   const configured = Number.isFinite(defaultTimeout) ? defaultTimeout : 150_000;
   return Number.isFinite(configured)
     ? Math.min(240_000, Math.max(30_000, Math.floor(configured)))
     : 150_000;
 }
 
-function progressAfterUnit(job: GenerationJob, message: string): GenerationJobProgress {
-  const completedUnits = Math.min(job.progress.totalUnits, job.progress.completedUnits + 1);
+function progressAfterUnits(job: GenerationJob, unitsCompleted: number, message: string): GenerationJobProgress {
+  const delta = Math.max(1, Math.floor(unitsCompleted));
+  const completedUnits = Math.min(job.progress.totalUnits, job.progress.completedUnits + delta);
   return {
     ...job.progress,
     completedUnits,
     percent: Math.min(99, Math.round((completedUnits / job.progress.totalUnits) * 100)),
     message,
+  };
+}
+
+function progressAfterUnit(job: GenerationJob, message: string): GenerationJobProgress {
+  return progressAfterUnits(job, 1, message);
+}
+
+function synthesizePlannedHandoff(
+  blueprintArtifact: StagedBlueprintArtifact,
+  previousPeriodNumber: number,
+): PeriodPlan["handoff"] | null {
+  const raw = blueprintArtifact.blueprint && typeof blueprintArtifact.blueprint === "object"
+    ? blueprintArtifact.blueprint as Record<string, unknown>
+    : null;
+  const rawPeriods = Array.isArray(raw?.periods) ? raw.periods : [];
+  const prevRaw = rawPeriods.find(
+    (item) => item && typeof item === "object" && Number((item as Record<string, unknown>).periodNumber) === previousPeriodNumber,
+  ) || rawPeriods[previousPeriodNumber - 1];
+  const nextRaw = rawPeriods.find(
+    (item) => item && typeof item === "object" && Number((item as Record<string, unknown>).periodNumber) === previousPeriodNumber + 1,
+  ) || rawPeriods[previousPeriodNumber];
+  if (!prevRaw || typeof prevRaw !== "object") return null;
+  const prev = prevRaw as Record<string, unknown>;
+  const next = nextRaw && typeof nextRaw === "object" ? nextRaw as Record<string, unknown> : null;
+  const focus = typeof prev.focus === "string" ? prev.focus.trim() : "";
+  const objectives = Array.isArray(prev.objectives)
+    ? prev.objectives.filter((v): v is string => typeof v === "string" && v.trim().length > 0).slice(0, 2)
+    : [];
+  const handoffToNext = typeof prev.handoffToNext === "string"
+    ? prev.handoffToNext.trim()
+    : typeof prev.continuityOut === "string"
+      ? prev.continuityOut.trim()
+      : "";
+  const nextFocus = next && typeof next.focus === "string" ? next.focus.trim() : "";
+  const learned = [focus, objectives.join("; ")].filter(Boolean).join(" — ");
+  const nextBridge = handoffToNext || (nextFocus ? `Kết nối từ tiết ${previousPeriodNumber} sang trọng tâm tiết ${previousPeriodNumber + 1}: ${nextFocus}` : "");
+  if (!learned && !nextBridge) return null;
+  return {
+    learned: learned || `Hoàn thành nội dung tiết ${previousPeriodNumber}`,
+    unresolvedRisks: [],
+    nextBridge: nextBridge || undefined,
   };
 }
 
@@ -207,7 +259,12 @@ function assertExpectedOcrAsset(
   return received;
 }
 
-async function executeOcrStep(job: GenerationJob, owner: string, submittedAsset?: UploadedAsset) {
+async function executeOcrStep(
+  job: GenerationJob,
+  owner: string,
+  submittedAsset?: UploadedAsset,
+  submittedAssets?: UploadedAsset[],
+) {
   const persistedInput = await requiredInputArtifact(job.id);
   const orderedAssets = sortGenerationOcrAssets(
     persistedInput.uploadedAssets as GenerationJobAssetMetadata[],
@@ -216,28 +273,70 @@ async function executeOcrStep(job: GenerationJob, owner: string, submittedAsset?
   const position = Math.min(Math.max(0, job.stageCursor.position), total);
   let nextPosition = position;
 
+  const incomingBatch = submittedAssets && submittedAssets.length > 0
+    ? submittedAssets.slice(0, PARALLEL_OCR_MAX_BATCH)
+    : submittedAsset
+      ? [submittedAsset]
+      : [];
+
   if (position < total) {
-    const sequence = position + 1;
-    const existing = await readGenerationJobArtifact<StagedOcrPageArtifact>(
-      job.id,
-      { kind: "ocr-page", sequence },
-    );
-    if (!existing) {
-      const asset = assertExpectedOcrAsset(orderedAssets[position], submittedAsset, sequence, total);
+    const batchCount = incomingBatch.length > 1
+      ? Math.min(incomingBatch.length, total - position, PARALLEL_OCR_MAX_BATCH)
+      : 1;
+
+    if (batchCount === 1) {
+      const sequence = position + 1;
+      const existing = await readGenerationJobArtifact<StagedOcrPageArtifact>(
+        job.id,
+        { kind: "ocr-page", sequence },
+      );
+      if (!existing) {
+        const asset = assertExpectedOcrAsset(orderedAssets[position], incomingBatch[0], sequence, total);
+        const plan = job.quotaReservation?.plan === "plus" ? "plus" : "free";
+        const result = await runOpenAiOcrAsset(asset, position, total, plan);
+        await writeGenerationJobArtifact(job.id, { kind: "ocr-page", sequence }, {
+          index: sequence,
+          assetId: asset.id,
+          assetName: asset.name,
+          text: result.text,
+          sourceHash: result.sourceHash,
+          cacheHit: result.cacheHit,
+          model: result.model,
+          ...(asset.dataUrl && asset.dataUrl.length <= 700_000 ? { dataUrl: asset.dataUrl } : {}),
+        } satisfies StagedOcrPageArtifact);
+      }
+      nextPosition = sequence;
+    } else {
       const plan = job.quotaReservation?.plan === "plus" ? "plus" : "free";
-      const result = await runOpenAiOcrAsset(asset, position, total, plan);
-      await writeGenerationJobArtifact(job.id, { kind: "ocr-page", sequence }, {
-        index: sequence,
-        assetId: asset.id,
-        assetName: asset.name,
-        text: result.text,
-        sourceHash: result.sourceHash,
-        cacheHit: result.cacheHit,
-        model: result.model,
-        ...(asset.dataUrl && asset.dataUrl.length <= 700_000 ? { dataUrl: asset.dataUrl } : {}),
-      } satisfies StagedOcrPageArtifact);
+      const batchTasks = Array.from({ length: batchCount }, (_, offset) => {
+        const idx = position + offset;
+        const sequence = idx + 1;
+        const asset = assertExpectedOcrAsset(orderedAssets[idx], incomingBatch[offset], sequence, total);
+        return { idx, sequence, asset };
+      });
+
+      await Promise.all(
+        batchTasks.map(async ({ idx, sequence, asset }) => {
+          const existing = await readGenerationJobArtifact<StagedOcrPageArtifact>(
+            job.id,
+            { kind: "ocr-page", sequence },
+          );
+          if (existing) return;
+          const result = await runOpenAiOcrAsset(asset, idx, total, plan);
+          await writeGenerationJobArtifact(job.id, { kind: "ocr-page", sequence }, {
+            index: sequence,
+            assetId: asset.id,
+            assetName: asset.name,
+            text: result.text,
+            sourceHash: result.sourceHash,
+            cacheHit: result.cacheHit,
+            model: result.model,
+            ...(asset.dataUrl && asset.dataUrl.length <= 700_000 ? { dataUrl: asset.dataUrl } : {}),
+          } satisfies StagedOcrPageArtifact);
+        }),
+      );
+      nextPosition = position + batchCount;
     }
-    nextPosition = sequence;
   }
 
   if (nextPosition < total) {
@@ -300,7 +399,11 @@ async function executeBlueprintStep(job: GenerationJob, owner: string) {
   });
 }
 
-async function executePeriodGenerationStep(job: GenerationJob, owner: string) {
+async function executePeriodGenerationStep(
+  job: GenerationJob,
+  owner: string,
+  parallelPeriods = false,
+) {
   const persistedInput = await requiredInputArtifact(job.id);
   const baseInput = lessonInputFromPersisted(persistedInput);
   let input = baseInput;
@@ -328,47 +431,111 @@ async function executePeriodGenerationStep(job: GenerationJob, owner: string) {
     return;
   }
 
-  const sequence = position + 1;
-  const existing = await readGenerationJobArtifact<StagedPeriodArtifact>(
-    job.id,
-    { kind: "period", sequence },
-  );
-  if (!existing) {
-    const ocr = await requiredOcrArtifact(job.id);
-    const blueprint = await requiredBlueprintArtifact(job.id);
-    const previous = sequence > 1
-      ? await readGenerationJobArtifact<StagedPeriodArtifact>(
-          job.id,
-          { kind: "period", sequence: sequence - 1 },
-        )
-      : null;
-    if (sequence > 1 && !previous) {
-      throw new Error(`Không tìm thấy kết quả tiết ${sequence - 1} để giữ mạch sang tiết ${sequence}.`);
-    }
-    const strategy = getPlanModelStrategy(job.quotaReservation?.plan || "free");
-    const generated = await generateStagedPeriod(
-      input,
-      ocr.text,
-      blueprint,
-      sequence,
-      previous?.payload.handoff || null,
-      strategy,
+  const batchCount = parallelPeriods && total > 1
+    ? Math.min(PARALLEL_PERIOD_MAX_BATCH, total - position)
+    : 1;
+
+  if (batchCount === 1) {
+    const sequence = position + 1;
+    const existing = await readGenerationJobArtifact<StagedPeriodArtifact>(
+      job.id,
+      { kind: "period", sequence },
     );
-    await writeGenerationJobArtifact(job.id, { kind: "period", sequence }, generated);
+    if (!existing) {
+      const ocr = await requiredOcrArtifact(job.id);
+      const blueprint = await requiredBlueprintArtifact(job.id);
+      const previous = sequence > 1
+        ? await readGenerationJobArtifact<StagedPeriodArtifact>(
+            job.id,
+            { kind: "period", sequence: sequence - 1 },
+          )
+        : null;
+      if (sequence > 1 && !previous) {
+        throw new Error(`Không tìm thấy kết quả tiết ${sequence - 1} để giữ mạch sang tiết ${sequence}.`);
+      }
+      const strategy = getPlanModelStrategy(job.quotaReservation?.plan || "free");
+      const generated = await generateStagedPeriod(
+        input,
+        ocr.text,
+        blueprint,
+        sequence,
+        previous?.payload.handoff || null,
+        strategy,
+      );
+      await writeGenerationJobArtifact(job.id, { kind: "period", sequence }, generated);
+    }
+
+    const progress = progressAfterUnit(
+      job,
+      sequence < total
+        ? `Đã tạo tiết ${sequence}/${total}. Đang chờ tạo tiết tiếp theo.`
+        : "Đã tạo đủ các tiết. Đang chờ ghép giáo án.",
+    );
+    progress.currentPeriod = sequence;
+    await updateWithLeaseOrThrow(job.id, job.uid, owner, {
+      status: "waiting_next_step",
+      currentStage: sequence < total ? "period-generation" : "assembly",
+      stageCursor: sequence < total
+        ? { position: sequence, total }
+        : { position: 0, total: 1 },
+      progress,
+      error: null,
+    });
+    return;
   }
 
-  const progress = progressAfterUnit(
-    job,
-    sequence < total
-      ? `Đã tạo tiết ${sequence}/${total}. Đang chờ tạo tiết tiếp theo.`
-      : "Đã tạo đủ các tiết. Đang chờ ghép giáo án.",
+  const sequences = Array.from({ length: batchCount }, (_, offset) => position + offset + 1);
+  const existingFlags = await Promise.all(
+    sequences.map((sequence) =>
+      readGenerationJobArtifact<StagedPeriodArtifact>(job.id, { kind: "period", sequence }),
+    ),
   );
-  progress.currentPeriod = sequence;
+  const missingSequences = sequences.filter((_, idx) => !existingFlags[idx]);
+
+  if (missingSequences.length > 0) {
+    const [ocr, blueprint, priorPeriodArtifact] = await Promise.all([
+      requiredOcrArtifact(job.id),
+      requiredBlueprintArtifact(job.id),
+      position > 0
+        ? readGenerationJobArtifact<StagedPeriodArtifact>(job.id, { kind: "period", sequence: position })
+        : Promise.resolve(null),
+    ]);
+    const strategy = getPlanModelStrategy(job.quotaReservation?.plan || "free");
+
+    await Promise.all(
+      missingSequences.map(async (sequence) => {
+        const previousHandoff = sequence === 1
+          ? null
+          : sequence === position + 1 && priorPeriodArtifact?.payload.handoff
+            ? priorPeriodArtifact.payload.handoff
+            : synthesizePlannedHandoff(blueprint, sequence - 1);
+        const generated = await generateStagedPeriod(
+          input,
+          ocr.text,
+          blueprint,
+          sequence,
+          previousHandoff,
+          strategy,
+        );
+        await writeGenerationJobArtifact(job.id, { kind: "period", sequence }, generated);
+      }),
+    );
+  }
+
+  const nextPosition = position + batchCount;
+  const progress = progressAfterUnits(
+    job,
+    batchCount,
+    nextPosition < total
+      ? `Đã tạo song song đến tiết ${nextPosition}/${total}. Đang tiếp tục các tiết còn lại.`
+      : `Đã tạo song song trọn bộ ${total} tiết. Đang ghép & kiểm định toàn bài.`,
+  );
+  progress.currentPeriod = nextPosition;
   await updateWithLeaseOrThrow(job.id, job.uid, owner, {
     status: "waiting_next_step",
-    currentStage: sequence < total ? "period-generation" : "assembly",
-    stageCursor: sequence < total
-      ? { position: sequence, total }
+    currentStage: nextPosition < total ? "period-generation" : "assembly",
+    stageCursor: nextPosition < total
+      ? { position: nextPosition, total }
       : { position: 0, total: 1 },
     progress,
     error: null,
@@ -905,7 +1072,12 @@ async function executeQuotaSettlementStep(job: GenerationJob, owner: string) {
   });
 }
 
-export async function advanceStagedGenerationJob(uid: string, jobId: string, ocrAsset?: UploadedAsset) {
+export async function advanceStagedGenerationJob(
+  uid: string,
+  jobId: string,
+  ocrAsset?: UploadedAsset,
+  options?: AdvanceStagedOptions,
+) {
   await getLiveAiGatewaySettings().catch(() => undefined);
   const job = await getGenerationJobForUser(jobId, uid);
   if (!job) {
@@ -950,10 +1122,10 @@ export async function advanceStagedGenerationJob(uid: string, jobId: string, ocr
     await withGenerationDeadline(
       `${job.id}:${job.currentStage}:${job.stageCursor.position}`,
       async () => {
-        if (job.currentStage === "ocr") return executeOcrStep(job, owner, ocrAsset);
+        if (job.currentStage === "ocr") return executeOcrStep(job, owner, ocrAsset, options?.ocrAssets);
         if (job.currentStage === "source-preparation") return executeSourcePreparationStep(job, owner);
         if (job.currentStage === "blueprint") return executeBlueprintStep(job, owner);
-        if (job.currentStage === "period-generation") return executePeriodGenerationStep(job, owner);
+        if (job.currentStage === "period-generation") return executePeriodGenerationStep(job, owner, options?.parallelPeriods === true);
         if (job.currentStage === "assembly") return executeAssemblyStep(job, owner);
         if (job.currentStage === "subject-validation") return executeSubjectValidationStep(job, owner);
         if (job.currentStage === "repair") return executeRepairStep(job, owner);

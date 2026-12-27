@@ -7,7 +7,7 @@ import {
 } from "@/lib/generation/job-http";
 import { serializeGenerationJob } from "@/lib/generation/job-service";
 import { advanceStagedGenerationJob } from "@/lib/generation/step-executor";
-import { validateGenerationOcrAsset } from "@/lib/generation/job-input";
+import { validateGenerationOcrAsset, validateGenerationOcrAssets } from "@/lib/generation/job-input";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -24,11 +24,19 @@ export async function POST(request: Request, context: RouteContext) {
     if (deniedResponse) return deniedResponse;
     const { jobId } = await context.params;
     const requestText = await request.text();
-    const requestBody = requestText ? JSON.parse(requestText) as { asset?: unknown } : null;
-    const ocrAsset = requestBody?.asset === undefined
-      ? undefined
-      : validateGenerationOcrAsset(requestBody.asset);
-    const job = await advanceStagedGenerationJob(user.uid, jobId, ocrAsset);
+    const requestBody = requestText
+      ? JSON.parse(requestText) as { asset?: unknown; assets?: unknown; parallelPeriods?: unknown }
+      : null;
+    const ocrAssets = requestBody?.assets !== undefined
+      ? validateGenerationOcrAssets(requestBody.assets)
+      : requestBody?.asset !== undefined
+        ? [validateGenerationOcrAsset(requestBody.asset)]
+        : undefined;
+    const parallelPeriods = requestBody?.parallelPeriods === false ? false : true;
+    const job = await advanceStagedGenerationJob(user.uid, jobId, ocrAssets?.[0], {
+      ocrAssets,
+      parallelPeriods,
+    });
     return NextResponse.json({ job: serializeGenerationJob(job) });
   } catch (error) {
     return generationJobErrorResponse(error, "Không thể chạy bước tiếp theo của giáo án.");

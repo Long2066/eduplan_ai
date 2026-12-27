@@ -11,6 +11,9 @@ type LiveGenerationPipelineProps = {
   input?: Partial<LessonInput>;
   uploadedAssets?: UploadedAsset[];
   useTeacherGuide?: boolean;
+  onCancel?: () => void;
+  isCancelling?: boolean;
+  stagedNote?: string;
 };
 
 type StationDef = {
@@ -56,6 +59,9 @@ export function LiveGenerationPipeline({
   input,
   uploadedAssets = [],
   useTeacherGuide = true,
+  onCancel,
+  isCancelling = false,
+  stagedNote,
 }: LiveGenerationPipelineProps) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [scanPageIndex, setScanPageIndex] = useState(0);
@@ -79,13 +85,13 @@ export function LiveGenerationPipeline({
   const activeStage: LiveGenerationStageId = progress?.stage || "ocr";
   const activeStation = STAGE_TO_STATION[activeStage] ?? 0;
 
-  // Smooth micro-creep inside current stage without ever crossing into the next stage prematurely
-  const targetPercent = progress?.percent ?? 10;
-  const maxCreepPercent = Math.min(97, targetPercent + 8);
+  // Smooth subtle micro-creep inside current stage without jumping ahead of real backend progress
+  const targetPercent = progress?.percent ?? 6;
+  const maxCreepPercent = Math.min(98, targetPercent + 3);
   const displayedPercent = useMemo(() => {
     if (activeStage === "completed") return 100;
-    const bonus = Math.min(maxCreepPercent - targetPercent, Math.floor((elapsedSeconds % 18) * 0.45));
-    return Math.min(98, Math.max(targetPercent, targetPercent + bonus));
+    const bonus = Math.min(maxCreepPercent - targetPercent, Math.floor((elapsedSeconds % 24) * 0.15));
+    return Math.min(99, Math.max(targetPercent, targetPercent + bonus));
   }, [activeStage, elapsedSeconds, maxCreepPercent, targetPercent]);
 
   const subject = progress?.subject || input?.subject || "Tiểu học";
@@ -168,6 +174,16 @@ export function LiveGenerationPipeline({
               <span className="hidden sm:inline-flex rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700">
                 {subjectFeatureTag(subject, grade)}
               </span>
+              {progress?.periodNumber && totalPeriods > 1 ? (
+                <span className="rounded-md bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
+                  Tiết {progress.periodNumber}/{totalPeriods}
+                </span>
+              ) : null}
+              {progress?.phaseLabel ? (
+                <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
+                  {progress.phaseLabel}
+                </span>
+              ) : null}
               {input?.enableDigitalCompetency ? (
                 <span className="hidden md:inline-flex rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                   Năng lực số TT 02/2025
@@ -197,6 +213,19 @@ export function LiveGenerationPipeline({
                 {displayedPercent}%
               </p>
             </div>
+            {onCancel ? (
+              <>
+                <div className="hidden sm:block h-8 w-px bg-slate-200" />
+                <button
+                  type="button"
+                  disabled={isCancelling}
+                  onClick={onCancel}
+                  className="inline-flex min-h-[38px] items-center justify-center rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 ring-1 ring-slate-200 transition hover:bg-red-50 hover:text-red-700 hover:ring-red-200 disabled:opacity-50"
+                >
+                  {isCancelling ? "Đang hủy..." : "Hủy yêu cầu"}
+                </button>
+              </>
+            ) : null}
           </div>
         </div>
 
@@ -458,6 +487,12 @@ export function LiveGenerationPipeline({
           </div>
         </div>
       </div>
+      {/* Subtle Staged Resume Notice Footer */}
+      {stagedNote ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-white px-4 py-2 text-[11px] text-slate-500 sm:px-5">
+          <span>{stagedNote}</span>
+        </div>
+      ) : null}
     </section>
   );
 }

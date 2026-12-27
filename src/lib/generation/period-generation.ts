@@ -196,9 +196,30 @@ function defaultPeriodPrompt(
   ocrText: string,
   periodNumber: number,
   previousHandoff: PeriodPlan["handoff"] | null,
+  blueprintArtifact?: StagedBlueprintArtifact,
 ) {
-  return `${buildSubjectPrompt(input, ocrText)}
+  const rawBp = objectValue(blueprintArtifact?.blueprint);
+  const bpPeriods = Array.isArray(rawBp.periods) ? rawBp.periods.map(objectValue) : [];
+  const currentBp = bpPeriods.find((p) => positiveInteger(p.periodNumber, 0) === periodNumber) || bpPeriods[periodNumber - 1];
+  const blueprintBlock = bpPeriods.length > 1
+    ? `\nKHUNG PHÂN BỔ TOÀN BÀI ĐÃ KHÓA (BẮT BUỘC BÁM SÁT ĐỂ KHÔNG TRÙNG LẶP GIỮA CÁC TIẾT):
+${bpPeriods.map((p, idx) => {
+  const num = positiveInteger(p.periodNumber, idx + 1);
+  const focus = nonEmptyString(p.focus) || `Tiết ${num}`;
+  const sgkSection = nonEmptyString(p.sgkSection);
+  const handoffToNext = nonEmptyString(p.handoffToNext);
+  return `- Tiết ${num}: ${focus}${sgkSection ? ` | Phần SGK: ${sgkSection}` : ""}${handoffToNext ? ` | Chuyển tiếp: ${handoffToNext}` : ""}`;
+}).join("\n")}
+${currentBp ? `\nPHẠM VI RIÊNG CỦA TIẾT ${periodNumber}:
+- Trọng tâm: ${nonEmptyString(currentBp.focus) || `Tiết ${periodNumber}`}
+- Phần SGK phụ trách: ${nonEmptyString(currentBp.sgkSection) || "Theo phân bổ trên"}
+- Mục tiêu riêng: ${stringArray(currentBp.objectives).join("; ") || "Theo YCCĐ bài học"}
+- Gợi ý hoạt động chính: ${stringArray(currentBp.keyActivities).join("; ") || "Đủ 4 pha CV 2345"}
+- Tuyệt đối KHÔNG dạy lại bài tập/sản phẩm đã phân cho các tiết khác.` : ""}\n`
+    : "";
 
+  return `${buildSubjectPrompt(input, ocrText)}
+${blueprintBlock}
 YÊU CẦU GẦN NHẤT CHO PIPELINE NHIỀU BƯỚC (ưu tiên cao hơn yêu cầu LessonPlan toàn bài ở trên):
 - Chỉ tạo riêng tiết ${periodNumber}/${positiveInteger(input.periods)} trong request này.
 - Chỉ trả một JSON PeriodPlan, không trả LessonPlan toàn bài và không sinh các tiết khác.
@@ -293,7 +314,13 @@ export async function generateStagedPeriod(
     userPrompt = buildNaturalSocialPeriodPrompt(input, groundedSourceText, blueprint, period, previousHandoff);
   } else {
     systemPrompt = buildSubjectSystemRole(input);
-    userPrompt = defaultPeriodPrompt(input, groundedSourceText, safePeriodNumber, previousHandoff);
+    const rawBp = objectValue(blueprintArtifact.blueprint);
+    const bpPeriods = Array.isArray(rawBp.periods) ? rawBp.periods.map(objectValue) : [];
+    const currentBp = bpPeriods.find((p) => positiveInteger(p.periodNumber, 0) === safePeriodNumber) || bpPeriods[safePeriodNumber - 1];
+    if (currentBp && nonEmptyString(currentBp.focus)) {
+      fallbackFocus = nonEmptyString(currentBp.focus)!;
+    }
+    userPrompt = defaultPeriodPrompt(input, groundedSourceText, safePeriodNumber, previousHandoff, blueprintArtifact);
   }
 
   const result = await fetchAiJsonContent(strategy.detail, [
