@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Timestamp } from "firebase-admin/firestore";
-import { buildSubscriptionStatus } from "./subscription-policy";
+import { buildSubscriptionStatus, resolveRuntimeProfileData } from "./subscription-policy";
 
 const NOW = new Date("2026-07-26T03:00:00.000Z");
 const FUTURE = new Date("2026-08-25T03:00:00.000Z");
@@ -185,5 +185,27 @@ describe("paid subscription ownership invariants", () => {
       topupCredits: source.topupCredits,
       expiresAt: source.planExpiresAt.toMillis(),
     }).toEqual(before);
+  });
+
+  it("forces all accounts (including expired paid and trial) to Free when paid plans are paused", () => {
+    const expiredPaid = paidProfile("plus", { expiresAt: PAST, packageCredits: 14 });
+    const effective = resolveRuntimeProfileData(expiredPaid, NOW, { freeDailyLimit: 20, paidTrialDailyCredits: 50 }, { paidPlansEnabled: false });
+    const status = buildSubscriptionStatus(effective, NOW, { freeDailyLimit: 20, paidTrialDailyCredits: 50 });
+
+    expect(status.activePlan).toBe("free");
+    expect(status.planStatus).toBe("free");
+    expect(status.free.remaining).toBe(20);
+    // Historical paid fields are preserved intact for when paid plans reopen later
+    expect(effective.paidPlan).toBe("plus");
+    expect(effective.packageCredits).toBe(14);
+  });
+
+  it("falls back expired paid accounts to Free even when paid plans are enabled", () => {
+    const expiredPaid = paidProfile("plus", { expiresAt: PAST, packageCredits: 14 });
+    const effective = resolveRuntimeProfileData(expiredPaid, NOW, SETTINGS, { paidPlansEnabled: true });
+    const status = buildSubscriptionStatus(effective, NOW, SETTINGS);
+
+    expect(status.activePlan).toBe("free");
+    expect(status.planStatus).toBe("free");
   });
 });

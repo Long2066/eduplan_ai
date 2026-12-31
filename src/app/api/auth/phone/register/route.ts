@@ -6,6 +6,7 @@ import {
   phoneToInternalEmail,
 } from "@/lib/phone-utils";
 import { enforceFreeTrialIpLimit } from "@/lib/ip-abuse-policy";
+import { getSubscriptionSettings, initialSubscriptionFields } from "@/lib/subscription-policy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -98,6 +99,10 @@ export async function POST(request: Request) {
     });
 
     const now = new Date();
+    const settings = await getSubscriptionSettings().catch(() => null);
+    const initialSub = initialSubscriptionFields(true);
+    const freeLimit = settings?.freeDailyLimit ?? initialSub.freeDailyLimit;
+    const paidTrialLimit = settings?.paidTrialDailyCredits ?? initialSub.paidTrialDailyLimit;
     await db.collection("users").doc(userRecord.uid).set(
       {
         phoneNumber: normalized,
@@ -105,6 +110,16 @@ export async function POST(request: Request) {
         displayName: nameToUse,
         recoveryCode: trimmedCode,
         emailVerified: true,
+        disabled: false,
+        blockedReason: "",
+        blockedReasonDetail: "",
+        role: "user",
+        plan: "free",
+        freeLimit,
+        usedGenerations: 0,
+        ...initialSub,
+        freeDailyLimit: freeLimit,
+        paidTrialDailyLimit: paidTrialLimit,
         presenceState: "online",
         lastSeenAt: now,
         lastOnlineAt: now,

@@ -3,6 +3,7 @@ import "server-only";
 import { createHash, randomUUID } from "crypto";
 import { Timestamp, type DocumentData } from "firebase-admin/firestore";
 import { getFirebaseDb } from "@/lib/firebase-admin";
+import { isPaidPlansEnabled } from "@/lib/feature-flags";
 import { normalizeSubscriptionPlan, type SubscriptionPlan } from "@/lib/model-strategy";
 import type { GenerationSecurityContext } from "@shared/security-contract";
 
@@ -202,7 +203,33 @@ export function buildSubscriptionStatus(data: DocumentData, now = new Date(), se
   });
   return { activePlan: snapshot.activePlan, planStatus: snapshot.planStatus, cards, free: { used: freeUsed, limit: snapshot.freeLimit, remaining: freeRemaining, dayKey: today, resetAt }, credits: { package: packageCredits, topup: topupCredits, total: totalCredits, expiresAt: snapshot.expiresAt?.toISOString() || null }, trials: { plusRemaining: snapshot.paidTrialRemaining, plusUsed: snapshot.paidTrialUsed, plusLimit: snapshot.paidTrialLimit, resetAt, proRemaining: 0 } };
 }
-export async function getSubscriptionStatus(uid: string) { const db = getFirebaseDb(); const [snapshot, settings] = await Promise.all([db.collection("users").doc(uid).get(), getSubscriptionSettings()]); return buildSubscriptionStatus(snapshot.data() || initialSubscriptionFields(false), new Date(), settings); }
+export function resolveRuntimeProfileData(
+  data: DocumentData,
+  now = new Date(),
+  settings = DEFAULT_SUBSCRIPTION_SETTINGS,
+  options?: { paidPlansEnabled?: boolean },
+): DocumentData {
+  const paidEnabled = options?.paidPlansEnabled ?? isPaidPlansEnabled();
+  if (!paidEnabled) {
+    return {
+      ...data,
+      activePlan: "free",
+      plan: "free",
+      planStatus: "free",
+    };
+  }
+  const snapshot = normalizedSnapshot(data, now, settings);
+  if (snapshot.activePlan !== "free" && snapshot.planStatus === "expired") {
+    return {
+      ...data,
+      activePlan: "free",
+      plan: "free",
+      planStatus: "free",
+    };
+  }
+  return data;
+}
+export async function getSubscriptionStatus(uid: string) { const db = getFirebaseDb(); const [snapshot, settings] = await Promise.all([db.collection("users").doc(uid).get(), getSubscriptionSettings()]); const now = new Date(); const effectiveData = resolveRuntimeProfileData(snapshot.data() || initialSubscriptionFields(false), now, settings); return buildSubscriptionStatus(effectiveData, now, settings); }
 function operationDocId(uid: string, key: string, kind: UsageKind) { return createHash("sha256").update(`${uid}:${kind}:${key}`).digest("hex"); }
 function ledgerRef(operationId: string, suffix: string) { return getFirebaseDb().collection("entitlementLedger").doc(`${operationId}_${suffix}`); }
 
@@ -260,7 +287,9 @@ export async function reserveUsage(uid: string, kind: UsageKind, idempotencyKey?
     const userSnapshot = await tx.get(userRef); if (!userSnapshot.exists) throw new SubscriptionPolicyError("Không tìm thấy hồ sơ người dùng.", "PROFILE_NOT_FOUND", 404);
     const settingsSnapshot = await tx.get(db.collection("app_settings").doc("system"));
     const settings = normalizeSubscriptionSettings(settingsSnapshot.data() || {});
-    const data = userSnapshot.data() || {}; const status = buildSubscriptionStatus(data, new Date(), settings); const plan = status.activePlan; let source: UsageReservation["source"]; let amount = 1; let breakdown: { packageTaken: number; topupTaken: number } | null = null; const update: DocumentData = { updatedAt: new Date() }; let before = 0;
+    const nowForStatus = new Date();
+    const data = resolveRuntimeProfileData(userSnapshot.data() || {}, nowForStatus, settings);
+    const status = buildSubscriptionStatus(data, nowForStatus, settings); const plan = status.activePlan; let source: UsageReservation["source"]; let amount = 1; let breakdown: { packageTaken: number; topupTaken: number } | null = null; const update: DocumentData = { updatedAt: new Date() }; let before = 0;
     if (plan === "free") { if (status.free.remaining < 1) throw new SubscriptionPolicyError(`Bạn đã hết ${status.free.limit} lượt miễn phí hôm nay. Lượt sẽ tự mở lại lúc 00:00.`, "FREE_DAILY_EXHAUSTED"); source = "free"; before = status.free.remaining; update.freeDailyDayKey = status.free.dayKey; update.freeDailyUsed = status.free.used + 1; }
     else if (status.planStatus === "trial") { amount = PLAN_CATALOG[plan].generationCost; const remaining = status.trials.plusRemaining; if (remaining < amount) throw new SubscriptionPolicyError("Bạn đã hết tín dụng trải nghiệm gói Trả phí hôm nay. Tín dụng sẽ tự mở lại lúc 00:00.", "TRIAL_EXHAUSTED"); source = "trial"; before = remaining; update.paidTrialDailyDayKey = status.free.dayKey; update.paidTrialDailyUsed = status.trials.plusUsed + amount; }
     else if (status.planStatus === "paid") { source = "paid"; amount = PLAN_CATALOG[plan].generationCost; if (status.credits.total < amount) throw new SubscriptionPolicyError(`Bạn cần ${amount} tín dụng nhưng hiện chỉ còn ${status.credits.total}.`, "INSUFFICIENT_CREDITS"); const packageTaken = Math.min(status.credits.package, amount); const topupTaken = amount - packageTaken; breakdown = { packageTaken, topupTaken }; before = status.credits.total; update.packageCredits = status.credits.package - packageTaken; update.topupCredits = status.credits.topup - topupTaken; }
@@ -277,7 +306,11 @@ export async function releaseUsage(reservation: UsageReservation, reason = "oper
   await db.runTransaction(async (tx) => { const operationSnapshot = await tx.get(operationRef); if (!operationSnapshot.exists || operationSnapshot.get("status") !== "reserved") return; const userSnapshot = await tx.get(userRef); if (!userSnapshot.exists) return; const update: DocumentData = { updatedAt: new Date() }; applyReservationRefund(update, userSnapshot.data() || {}, operationSnapshot.data() || {}); const now = new Date(); tx.update(userRef, update); tx.update(operationRef, { status: "released", releasedAt: now, releaseReason: reason, telemetry }); tx.create(ledgerRef(reservation.operationId, "release"), { ...reservation, type: "release", actor: "system", reason, createdAt: now }); });
 }
 export async function activatePlan(uid: string, requestedPlan: unknown) {
-  const plan = normalizeSubscriptionPlan(requestedPlan); const db = getFirebaseDb(); const userRef = db.collection("users").doc(uid);
+  const plan = normalizeSubscriptionPlan(requestedPlan);
+  if (!isPaidPlansEnabled() && plan !== "free") {
+    throw new SubscriptionPolicyError("Hệ thống hiện đang hoạt động ở chế độ Miễn phí cho mọi tài khoản.", "PAID_PLANS_PAUSED", 409);
+  }
+  const db = getFirebaseDb(); const userRef = db.collection("users").doc(uid);
   await db.runTransaction(async (tx) => { const snapshot = await tx.get(userRef); if (!snapshot.exists) throw new SubscriptionPolicyError("Không tìm thấy hồ sơ người dùng.", "PROFILE_NOT_FOUND", 404); const settingsSnapshot = await tx.get(db.collection("app_settings").doc("system")); const status = buildSubscriptionStatus(snapshot.data() || {}, new Date(), normalizeSubscriptionSettings(settingsSnapshot.data() || {})); const card = status.cards.find((item) => item.id === plan); if (!card?.selectable) throw new SubscriptionPolicyError(card?.reason || "Gói này chưa khả dụng.", "PLAN_NOT_AVAILABLE"); const planStatus: PlanStatus = plan === "free" ? "free" : card.paid ? "paid" : "trial"; const now = new Date();
     // Selecting a model is intentionally isolated from paidPlan, credits and
     // expiry fields. Those entitlement fields may only change in grant,

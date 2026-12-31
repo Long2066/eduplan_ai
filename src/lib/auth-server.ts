@@ -3,7 +3,8 @@ import { cookies } from "next/headers";
 import type { DecodedIdToken } from "firebase-admin/auth";
 import { getFirebaseAdminAuth, getFirebaseDb } from "@/lib/firebase-admin";
 import { normalizeSubscriptionPlan, type SubscriptionPlan } from "@/lib/model-strategy";
-import { buildSubscriptionStatus, getSubscriptionSettings, initialSubscriptionFields, normalizeSubscriptionSettings, type SubscriptionStatus } from "@/lib/subscription-policy";
+import { isPaidPlansEnabled } from "@/lib/feature-flags";
+import { buildSubscriptionStatus, getSubscriptionSettings, initialSubscriptionFields, normalizeSubscriptionSettings, resolveRuntimeProfileData, type SubscriptionStatus } from "@/lib/subscription-policy";
 import { accountBlockedMessage } from "@/lib/account-block";
 import { isInternalPhoneEmail } from "@/lib/phone-utils";
 
@@ -102,18 +103,53 @@ export async function ensureUserProfile(decoded: DecodedIdToken) {
   }
 
   const storedPhotoURL = String(snapshot.get("photoURL") || "");
-  await ref.set(
-    {
-      email: baseProfile.email,
-      phoneNumber: baseProfile.phoneNumber || String(snapshot.get("phoneNumber") || ""),
-      displayName: baseProfile.displayName || snapshot.get("displayName") || "",
-      photoURL: storedPhotoURL || baseProfile.photoURL,
-      emailVerified: baseProfile.emailVerified || Boolean(snapshot.get("emailVerified")),
-      disabled: Boolean(userRecord.disabled || snapshot.get("disabled")),
-      updatedAt: now,
-    },
-    { merge: true },
-  );
+  const existingData = snapshot.data() || {};
+  const paidEnabled = isPaidPlansEnabled();
+  const shouldForceFree =
+    !paidEnabled &&
+    (existingData.activePlan !== "free" ||
+      existingData.plan !== "free" ||
+      existingData.planStatus !== "free");
+  const needsInitBackfill =
+    existingData.activePlan === undefined ||
+    existingData.plan === undefined ||
+    existingData.freeDailyLimit === undefined;
+
+  const mergePatch: Record<string, unknown> = {
+    email: baseProfile.email,
+    phoneNumber: baseProfile.phoneNumber || String(snapshot.get("phoneNumber") || ""),
+    displayName: baseProfile.displayName || snapshot.get("displayName") || "",
+    photoURL: storedPhotoURL || baseProfile.photoURL,
+    emailVerified: baseProfile.emailVerified || Boolean(snapshot.get("emailVerified")),
+    disabled: Boolean(userRecord.disabled || snapshot.get("disabled")),
+    updatedAt: now,
+  };
+
+  if (needsInitBackfill) {
+    const initial = initialSubscriptionFields(true);
+    mergePatch.role = existingData.role || "user";
+    mergePatch.freeLimit = existingData.freeLimit ?? DEFAULT_FREE_LIMIT;
+    mergePatch.usedGenerations = existingData.usedGenerations ?? 0;
+    mergePatch.paidPlan = existingData.paidPlan ?? initial.paidPlan;
+    mergePatch.freeDailyLimit = existingData.freeDailyLimit ?? initial.freeDailyLimit;
+    mergePatch.freeDailyUsed = existingData.freeDailyUsed ?? initial.freeDailyUsed;
+    mergePatch.freeDailyDayKey = existingData.freeDailyDayKey ?? initial.freeDailyDayKey;
+    mergePatch.paidTrialDailyLimit = existingData.paidTrialDailyLimit ?? initial.paidTrialDailyLimit;
+    mergePatch.paidTrialDailyUsed = existingData.paidTrialDailyUsed ?? initial.paidTrialDailyUsed;
+    mergePatch.paidTrialDailyDayKey = existingData.paidTrialDailyDayKey ?? initial.paidTrialDailyDayKey;
+    mergePatch.packageCredits = existingData.packageCredits ?? initial.packageCredits;
+    mergePatch.topupCredits = existingData.topupCredits ?? initial.topupCredits;
+    mergePatch.activePlan = paidEnabled ? normalizeSubscriptionPlan(existingData.activePlan ?? existingData.plan) : "free";
+    mergePatch.plan = mergePatch.activePlan;
+    mergePatch.planStatus = paidEnabled ? (existingData.planStatus || "free") : "free";
+  } else if (shouldForceFree) {
+    // Tạm khóa chế độ trả phí: tự động chuyển activePlan về "free", giữ nguyên paidPlan/credits/planExpiresAt lịch sử.
+    mergePatch.activePlan = "free";
+    mergePatch.plan = "free";
+    mergePatch.planStatus = "free";
+  }
+
+  await ref.set(mergePatch, { merge: true });
 
   const nextSnapshot = await ref.get();
   return nextSnapshot.data() || baseProfile;
@@ -123,7 +159,10 @@ export async function currentUser(): Promise<AuthUser | null> {
   const decoded = await verifySessionCookie();
   if (!decoded) return null;
   const profile = await ensureUserProfile(decoded);
-  const subscription = buildSubscriptionStatus(profile, new Date(), await getSubscriptionSettings());
+  const settings = await getSubscriptionSettings();
+  const now = new Date();
+  const effectiveProfile = resolveRuntimeProfileData(profile, now, settings);
+  const subscription = buildSubscriptionStatus(effectiveProfile, now, settings);
   const disabled = Boolean(profile.disabled);
   const freeLimit = subscription.free.limit;
   const usedGenerations = subscription.free.used;
